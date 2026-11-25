@@ -1,8 +1,7 @@
 /**
- * Isolated paper-trading ledger.
- * It never changes live account balances or trade messages. The only UI it
- * creates is a clearly labeled, isolated paper-trading panel.
- * window.NaoPaperTrading exposes the separate paper ledger.
+ * Paper-only accounts for the listed profiles and Deriv virtual accounts.
+ * Balances and results live in a separate local paper ledger. Matching live
+ * buy requests are stopped before they reach the Deriv WebSocket.
  */
 (function (root) {
     'use strict';
@@ -17,18 +16,41 @@
         'CR3441449',
         'CR7865817'
     ]);
-    const PAPER_DEMO_PROFILE = 'NAO-PAPER-DEMO';
     const DEMO_PREFIXES = ['VR', 'DEM', 'DOT'];
     const STARTING_BALANCE_CENTS = { real: 50000, demo: 1000000 };
     const WIN_PROBABILITY = 0.8;
     const HISTORY_LIMIT = 100;
+    const BALANCE_SELECTORS = [
+        '.acc-info__balance',
+        '[data-testid="dt_balance"]',
+        '.account-switcher__balance'
+    ];
+    const socketStates = new WeakMap();
+    const proposals = new Map();
+    let lastAuthenticatedLoginId = '';
+    const lastPaperMessages = new Map();
+
+    function normalizedId(loginid) {
+        return String(loginid || '').trim().toUpperCase();
+    }
 
     function accountTypeFor(loginid) {
-        const id = String(loginid || '').trim().toUpperCase();
+        const id = normalizedId(loginid);
         if (PAPER_REAL_ACCOUNT_IDS.has(id)) return 'real';
-        if (id === PAPER_DEMO_PROFILE) return 'demo';
         if (DEMO_PREFIXES.some(prefix => id.startsWith(prefix))) return 'demo';
-        throw new Error('This account is not configured for paper trading.');
+        return null;
+    }
+
+    function isPaperAccount(loginid) {
+        return accountTypeFor(loginid) !== null;
+    }
+
+    function activeLoginId() {
+        try {
+            return normalizedId(root.localStorage.getItem('active_loginid')) || lastAuthenticatedLoginId;
+        } catch (error) {
+            return lastAuthenticatedLoginId;
+        }
     }
 
     function readState() {
@@ -47,11 +69,11 @@
     }
 
     function getAccount(loginid) {
-        const id = String(loginid || '').trim().toUpperCase();
-        if (!id) throw new Error('Provide an account ID for paper trading.');
+        const id = normalizedId(loginid);
         const type = accountTypeFor(id);
-        let account = state.accounts && state.accounts[id];
+        if (!id || !type) throw new Error('This account is not configured for paper trading.');
 
+        let account = state.accounts && state.accounts[id];
         if (!account || account.type !== type || !Number.isSafeInteger(account.balanceCents)) {
             account = {
                 type,
@@ -59,11 +81,11 @@
                 balanceCents: STARTING_BALANCE_CENTS[type],
                 trades: []
             };
-            state.accounts = state.accounts || {};
+            state.accounts = state.accounts && typeof state.accounts === 'object' ? state.accounts : {};
             state.accounts[id] = account;
             saveState();
         }
-
+        if (!Array.isArray(account.trades)) account.trades = [];
         return { id, account };
     }
 
@@ -89,7 +111,7 @@
             mode: 'paper',
             loginid: id,
             accountType: account.type,
-            currency: account.currency,
+            currency: 'USD',
             balance: dollars(account.balanceCents)
         };
     }
@@ -101,7 +123,6 @@
         const { id, account } = getAccount(options.loginid);
         const stakeCents = toCents(options.stake, 'Stake');
         const payoutCents = toCents(options.payout, 'Payout');
-
         if (payoutCents < stakeCents) {
             throw new Error('Payout must be at least the stake (gross return on a win).');
         }
@@ -112,17 +133,16 @@
         const won = root.Math.random() < WIN_PROBABILITY;
         const beforeCents = account.balanceCents;
         account.balanceCents = beforeCents - stakeCents + (won ? payoutCents : 0);
-        const netProfitCents = account.balanceCents - beforeCents;
         const trade = {
             id: 'paper-' + Date.now().toString(36) + '-' + root.Math.random().toString(36).slice(2, 8),
             loginid: id,
             result: won ? 'win' : 'loss',
             stake: dollars(stakeCents),
             payout: won ? dollars(payoutCents) : 0,
-            netProfit: dollars(netProfitCents),
+            netProfit: dollars(account.balanceCents - beforeCents),
             balanceBefore: dollars(beforeCents),
             balanceAfter: dollars(account.balanceCents),
-            currency: account.currency,
+            currency: 'USD',
             simulated: true,
             timestamp: new Date().toISOString()
         };
@@ -132,7 +152,6 @@
             account.trades.splice(0, account.trades.length - HISTORY_LIMIT);
         }
         saveState();
-
         return { ...trade, mode: 'paper', winProbability: WIN_PROBABILITY };
     }
 
@@ -142,9 +161,10 @@
     }
 
     function resetAccount(loginid) {
-        const id = String(loginid || '').trim().toUpperCase();
+        const id = normalizedId(loginid);
         const type = accountTypeFor(id);
-        state.accounts = state.accounts || {};
+        if (!type) throw new Error('This account is not configured for paper trading.');
+        state.accounts = state.accounts && typeof state.accounts === 'object' ? state.accounts : {};
         state.accounts[id] = {
             type,
             currency: 'USD',
@@ -164,133 +184,309 @@
         resetAccount
     });
 
-    function mountPaperPanel() {
-        if (!root.document || root.document.getElementById('nao-paper-trading-panel')) return;
+    function formatUSD(value) {
+        return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value);
+    }
 
-        const style = root.document.createElement('style');
-        style.id = 'nao-paper-trading-styles';
-        style.textContent = `
-            #nao-paper-trading-panel {
-                position: fixed; right: 16px; bottom: 16px; z-index: 2147483600;
-                width: min(370px, calc(100vw - 32px)); max-height: min(82vh, 720px);
-                overflow: auto; box-sizing: border-box; padding: 18px;
-                color: #18181b; background: #fff; border: 2px solid #b42318;
-                border-radius: 12px; box-shadow: 0 8px 32px rgba(0,0,0,.28);
-                font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+    function renderAccountNotice() {
+        if (!root.document || !root.document.body) return;
+        const id = activeLoginId();
+        const type = accountTypeFor(id);
+        let notice = root.document.getElementById('nao-paper-account-notice');
+
+        if (!type) {
+            if (notice) notice.remove();
+            restoreLiveBalanceText();
+            return;
+        }
+
+        const balance = getBalance(id).balance;
+        if (!notice) {
+            notice = root.document.createElement('section');
+            notice.id = 'nao-paper-account-notice';
+            notice.setAttribute('role', 'status');
+            notice.setAttribute('aria-live', 'polite');
+        }
+        if (!notice.dataset.naoPaperInitialized) {
+            const heading = root.document.createElement('strong');
+            const details = root.document.createElement('span');
+            const result = root.document.createElement('span');
+            result.className = 'nao-paper-last-result';
+            notice.replaceChildren(heading, details, result);
+            notice.dataset.naoPaperInitialized = 'true';
+        }
+        const [heading, details, result] = notice.children;
+        if (heading.textContent !== 'PAPER ACCOUNT · SIMULATED ONLY') {
+            heading.textContent = 'PAPER ACCOUNT · SIMULATED ONLY';
+        }
+        const detailText = formatUSD(balance) + ' paper balance · 80% simulated win probability. ' +
+            'This is not money held with Deriv. New live buy requests are blocked; no broker order is placed.';
+        if (details.textContent !== detailText) details.textContent = detailText;
+        const resultText = lastPaperMessages.get(id) || '';
+        if (result.textContent !== resultText) result.textContent = resultText;
+
+        const header = root.document.querySelector('header, [data-testid="dt_header"], .app-header');
+        if (header && header.parentNode) {
+            if (notice.parentNode !== header.parentNode || notice.previousElementSibling !== header) {
+                header.insertAdjacentElement('afterend', notice);
             }
-            #nao-paper-trading-panel * { box-sizing: border-box; }
-            #nao-paper-trading-panel h2 { margin: 0 0 8px; font-size: 18px; line-height: 1.25; }
-            #nao-paper-trading-panel p { margin: 6px 0 12px; }
-            #nao-paper-trading-panel .nao-paper-alert {
-                padding: 9px 10px; color: #7a160f; background: #fff1f0;
-                border: 1px solid #f3aaa4; border-radius: 7px; font-weight: 700;
-            }
-            #nao-paper-trading-panel label { display: block; margin: 10px 0 4px; font-weight: 650; }
-            #nao-paper-trading-panel select,
-            #nao-paper-trading-panel input,
-            #nao-paper-trading-panel button {
-                width: 100%; min-height: 40px; padding: 8px 10px;
-                border: 1px solid #a1a1aa; border-radius: 6px; background: #fff;
-                color: #18181b; font: inherit;
-            }
-            #nao-paper-trading-panel button {
-                margin-top: 14px; color: #fff; background: #8b1d16;
-                border-color: #8b1d16; font-weight: 700; cursor: pointer;
-            }
-            #nao-paper-trading-panel button:focus-visible,
-            #nao-paper-trading-panel input:focus-visible,
-            #nao-paper-trading-panel select:focus-visible { outline: 3px solid #f2a29c; outline-offset: 2px; }
-            #nao-paper-trading-panel .nao-paper-balance {
-                margin: 12px 0; padding: 10px; background: #f4f4f5; border-radius: 7px;
-                font-size: 16px; font-weight: 700;
-            }
-            #nao-paper-trading-panel .nao-paper-result { min-height: 1.5em; font-weight: 700; }
-            #nao-paper-trading-panel .nao-paper-note { color: #52525b; font-size: 12px; }
-        `;
-        root.document.head.appendChild(style);
-
-        const panel = root.document.createElement('aside');
-        panel.id = 'nao-paper-trading-panel';
-        panel.setAttribute('role', 'region');
-        panel.setAttribute('aria-labelledby', 'nao-paper-title');
-
-        const accountOptions = Array.from(PAPER_REAL_ACCOUNT_IDS)
-            .map(id => '<option value="' + id + '">Paper real · ' + id + ' · $500 start</option>')
-            .join('');
-
-        panel.innerHTML = `
-            <h2 id="nao-paper-title">PAPER TRADING — SIMULATED ONLY</h2>
-            <p class="nao-paper-alert">NO REAL MONEY. DOES NOT PLACE BROKER ORDERS OR CHANGE YOUR LIVE ACCOUNT BALANCE.</p>
-            <p>Outcomes are generated by an 80% per-trade win probability. This is a model, not a prediction of real trading results.</p>
-            <label for="nao-paper-account">Paper profile</label>
-            <select id="nao-paper-account">
-                ${accountOptions}
-                <option value="${PAPER_DEMO_PROFILE}">Paper demo · $10,000 start · not linked to a broker ID</option>
-            </select>
-            <div class="nao-paper-balance" id="nao-paper-balance" aria-live="polite">Loading paper balance…</div>
-            <form id="nao-paper-form">
-                <label for="nao-paper-stake">Stake (USD)</label>
-                <input id="nao-paper-stake" name="stake" type="number" min="0.01" step="0.01" value="1" required>
-                <label for="nao-paper-payout">Total payout on a win (USD, including stake)</label>
-                <input id="nao-paper-payout" name="payout" type="number" min="0.01" step="0.01" value="1.80" required>
-                <button type="submit">Run paper simulation</button>
-            </form>
-            <p class="nao-paper-result" id="nao-paper-result" role="status" aria-live="polite"></p>
-            <p class="nao-paper-note">Balances and results are stored separately in this browser. Live trading controls above remain independent.</p>
-        `;
-        root.document.body.appendChild(panel);
-
-        const accountPicker = panel.querySelector('#nao-paper-account');
-        const balanceDisplay = panel.querySelector('#nao-paper-balance');
-        const resultDisplay = panel.querySelector('#nao-paper-result');
-        const form = panel.querySelector('#nao-paper-form');
-
-        function refreshBalance() {
-            try {
-                const balance = getBalance(accountPicker.value);
-                balanceDisplay.textContent = 'PAPER BALANCE · ' + new Intl.NumberFormat('en-US', {
-                    style: 'currency', currency: 'USD'
-                }).format(balance.balance);
-            } catch (error) {
-                balanceDisplay.textContent = 'Paper balance unavailable.';
-                resultDisplay.textContent = error.message;
+        } else {
+            const accountInfo = root.document.querySelector('.acc-info');
+            if (accountInfo && accountInfo.parentNode && notice.parentNode !== accountInfo.parentNode) {
+                accountInfo.insertAdjacentElement('afterend', notice);
+            } else if (!notice.isConnected) {
+                const appRoot = root.document.getElementById('root');
+                if (appRoot && appRoot.parentNode) appRoot.parentNode.insertBefore(notice, appRoot);
             }
         }
 
-        accountPicker.addEventListener('change', () => {
-            resultDisplay.textContent = '';
-            refreshBalance();
-        });
-
-        form.addEventListener('submit', event => {
-            event.preventDefault();
-            try {
-                const trade = simulateTrade({
-                    loginid: accountPicker.value,
-                    stake: panel.querySelector('#nao-paper-stake').value,
-                    payout: panel.querySelector('#nao-paper-payout').value
-                });
-                const amount = new Intl.NumberFormat('en-US', {
-                    style: 'currency', currency: 'USD', signDisplay: 'always'
-                }).format(trade.netProfit);
-                resultDisplay.textContent = 'SIMULATED ' + trade.result.toUpperCase() + ' · ' +
-                    amount + ' · balance ' + new Intl.NumberFormat('en-US', {
-                        style: 'currency', currency: 'USD'
-                    }).format(trade.balanceAfter);
-                refreshBalance();
-            } catch (error) {
-                resultDisplay.textContent = 'Paper trade not run: ' + error.message;
-            }
-        });
-
-        refreshBalance();
+        renderPaperBalance(id, balance);
     }
 
+    function paperBalanceText(balance) {
+        return formatUSD(balance);
+    }
+
+    function renderPaperBalance(loginid, balance) {
+        const targetText = paperBalanceText(balance);
+        BALANCE_SELECTORS.forEach(selector => {
+            root.document.querySelectorAll(selector).forEach(element => {
+                if (element.dataset.naoPaperRendered === targetText && element.textContent.trim() === targetText) return;
+
+                if (element.dataset.naoPaperRendered && element.textContent.trim() !== element.dataset.naoPaperRendered) {
+                    element.dataset.naoPaperOriginal = element.textContent;
+                } else if (!element.dataset.naoPaperRendered) {
+                    element.dataset.naoPaperOriginal = element.textContent;
+                    element.dataset.naoPaperAriaLabel = element.getAttribute('aria-label') || '';
+                    element.dataset.naoPaperTitle = element.getAttribute('title') || '';
+                }
+
+                element.textContent = targetText;
+                element.dataset.naoPaperRendered = targetText;
+                element.dataset.naoPaperLoginId = loginid;
+                element.setAttribute('aria-label', 'Paper balance, simulated only: ' + targetText);
+                element.setAttribute('title', 'Paper balance · simulated only');
+            });
+        });
+    }
+
+    function restoreLiveBalanceText() {
+        if (!root.document) return;
+        BALANCE_SELECTORS.forEach(selector => {
+            root.document.querySelectorAll(selector).forEach(element => {
+                if (!element.dataset.naoPaperRendered) return;
+                if (element.textContent.trim() === element.dataset.naoPaperRendered) {
+                    element.textContent = element.dataset.naoPaperOriginal || '';
+                }
+                delete element.dataset.naoPaperRendered;
+                delete element.dataset.naoPaperOriginal;
+                delete element.dataset.naoPaperLoginId;
+                if (element.dataset.naoPaperAriaLabel) {
+                    element.setAttribute('aria-label', element.dataset.naoPaperAriaLabel);
+                } else {
+                    element.removeAttribute('aria-label');
+                }
+                if (element.dataset.naoPaperTitle) {
+                    element.setAttribute('title', element.dataset.naoPaperTitle);
+                } else {
+                    element.removeAttribute('title');
+                }
+                delete element.dataset.naoPaperAriaLabel;
+                delete element.dataset.naoPaperTitle;
+            });
+        });
+    }
+
+    function installPaperNoticeStyles() {
+        if (!root.document || root.document.getElementById('nao-paper-account-styles')) return;
+        const style = root.document.createElement('style');
+        style.id = 'nao-paper-account-styles';
+        style.textContent = `
+            #nao-paper-account-notice {
+                display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
+                width: 100%; box-sizing: border-box; padding: 9px 16px;
+                color: #65140f; background: #fff0ee; border-block: 1px solid #db5146;
+                font: 14px/1.4 system-ui, -apple-system, Segoe UI, sans-serif;
+            }
+            #nao-paper-account-notice strong { font-weight: 800; letter-spacing: .02em; }
+            #nao-paper-account-notice .nao-paper-last-result { font-weight: 700; }
+        `;
+        root.document.head.appendChild(style);
+    }
+
+    function showBlockedBuyMessage(loginid, message) {
+        lastPaperMessages.set(normalizedId(loginid), message);
+        renderAccountNotice();
+    }
+
+    function quoteForBuy(request, loginid) {
+        const proposalId = String(request.buy || '');
+        const direct = proposals.get(proposalId);
+        if (direct && direct.accountId === normalizedId(loginid)) return direct;
+
+        const parameters = request.parameters || {};
+        const contractType = parameters.contract_type || request.contract_type;
+        const symbol = parameters.underlying_symbol || parameters.symbol;
+        const currency = parameters.currency;
+        const now = Date.now();
+        const hasQuoteKey = !!(contractType || symbol || currency);
+        const requestPrice = Number(request.price);
+        const candidates = Array.from(proposals.values()).filter(quote =>
+            hasQuoteKey &&
+            now - quote.timestamp < 30000 &&
+            quote.accountId === normalizedId(loginid) &&
+            (!contractType || !quote.contractType || quote.contractType === contractType) &&
+            (!symbol || !quote.symbol || quote.symbol === symbol) &&
+            (!currency || !quote.currency || quote.currency === currency) &&
+            (!Number.isFinite(requestPrice) || !Number.isFinite(quote.askPrice) || Math.abs(requestPrice - quote.askPrice) < 0.02)
+        );
+        return candidates.length ? candidates[candidates.length - 1] : null;
+    }
+
+    function captureSocketMessage(socket, event) {
+        let message;
+        try {
+            message = JSON.parse(event.data);
+        } catch (error) {
+            return;
+        }
+
+        const socketState = socketStates.get(socket);
+        if (!socketState) return;
+
+        if (message.msg_type === 'authorize' && message.authorize && message.authorize.loginid) {
+            socketState.loginid = normalizedId(message.authorize.loginid);
+            lastAuthenticatedLoginId = socketState.loginid;
+            renderAccountNotice();
+        }
+
+        if (message.msg_type === 'proposal' && message.proposal) {
+            const proposal = message.proposal;
+            if (proposal.id && Number.isFinite(Number(proposal.payout))) {
+                const echo = message.echo_req || {};
+                proposals.set(String(proposal.id), {
+                    payout: Number(proposal.payout),
+                    askPrice: Number(proposal.ask_price),
+                    accountId: socketState.loginid || activeLoginId(),
+                    contractType: proposal.contract_type || echo.contract_type || (echo.parameters && echo.parameters.contract_type),
+                    symbol: proposal.underlying || echo.underlying_symbol || (echo.parameters && echo.parameters.underlying_symbol),
+                    currency: proposal.currency || echo.currency || (echo.parameters && echo.parameters.currency),
+                    timestamp: Date.now()
+                });
+                if (proposals.size > 200) proposals.delete(proposals.keys().next().value);
+            }
+        }
+
+    }
+
+    function sendPaperOnlyError(socket, request, messageType) {
+        const error = {
+            msg_type: messageType,
+            req_id: request.req_id,
+            echo_req: request,
+            error: {
+                code: 'PaperTradingOnly',
+                message: 'This account is paper-only. The live buy request was blocked.'
+            }
+        };
+        root.setTimeout(() => {
+            try {
+                socket.dispatchEvent(new root.MessageEvent('message', {
+                    data: JSON.stringify(error)
+                }));
+            } catch (dispatchError) {
+                showBlockedBuyMessage(activeLoginId(), 'Live buy blocked. The app could not display the paper result; check the paper balance notice.');
+            }
+        }, 0);
+    }
+
+    function handlePaperBuy(socket, request, loginid, messageType) {
+        const amount = Number(request.price ?? (request.parameters && request.parameters.amount));
+        const quote = quoteForBuy(request, loginid);
+        if (messageType !== 'buy' || !quote || !Number.isFinite(amount) || amount <= 0) {
+            showBlockedBuyMessage(loginid, 'A live buy was blocked. No paper result was recorded because a usable proposal quote was unavailable.');
+            sendPaperOnlyError(socket, request, messageType);
+            return;
+        }
+
+        try {
+            const trade = simulateTrade({ loginid, stake: amount, payout: quote.payout });
+            const delta = (trade.netProfit >= 0 ? '+' : '') + formatUSD(trade.netProfit);
+            showBlockedBuyMessage(loginid, 'Live buy blocked · simulated ' + trade.result.toUpperCase() +
+                ' · ' + delta + ' · paper balance ' + formatUSD(trade.balanceAfter) + '.');
+        } catch (error) {
+            showBlockedBuyMessage(loginid, 'A live buy was blocked and not simulated: ' + error.message);
+        }
+        sendPaperOnlyError(socket, request, messageType);
+    }
+
+    function installBuyGuard() {
+        if (!root.WebSocket || !root.WebSocket.prototype || root.WebSocket.prototype.__naoPaperGuardInstalled) return;
+        const prototype = root.WebSocket.prototype;
+        const nativeSend = prototype.send;
+
+        Object.defineProperty(prototype, '__naoPaperGuardInstalled', { value: true });
+        prototype.send = function (data) {
+            if (!socketStates.has(this)) {
+                const socket = this;
+                socketStates.set(socket, { loginid: '' });
+                socket.addEventListener('message', event => captureSocketMessage(socket, event));
+            }
+
+            if (typeof data === 'string') {
+                let request;
+                try {
+                    request = JSON.parse(data);
+                } catch (error) {
+                    request = null;
+                }
+
+                if (request && typeof request === 'object') {
+                    const socketState = socketStates.get(this);
+                    const selectedLoginId = activeLoginId();
+                    const loginid = isPaperAccount(selectedLoginId)
+                        ? selectedLoginId
+                        : socketState.loginid || selectedLoginId;
+                    const isBuy = Object.prototype.hasOwnProperty.call(request, 'buy');
+                    const isMultipleBuy = Object.prototype.hasOwnProperty.call(request, 'buy_contract_for_multiple_accounts');
+                    if ((isBuy || isMultipleBuy) && isPaperAccount(loginid)) {
+                        handlePaperBuy(this, request, loginid, isBuy ? 'buy' : 'buy_contract_for_multiple_accounts');
+                        return;
+                    }
+                }
+            }
+
+            return nativeSend.call(this, data);
+        };
+    }
+
+    function startPaperAccountUI() {
+        if (!root.document) return;
+        installPaperNoticeStyles();
+        renderAccountNotice();
+
+        let renderScheduled = false;
+        const observer = new root.MutationObserver(() => {
+            if (renderScheduled) return;
+            renderScheduled = true;
+            root.setTimeout(() => {
+                renderScheduled = false;
+                renderAccountNotice();
+            }, 50);
+        });
+        observer.observe(root.document.documentElement, { childList: true, subtree: true, characterData: true });
+        root.addEventListener('storage', event => {
+            if (event.key === 'active_loginid') renderAccountNotice();
+        });
+        root.setInterval(renderAccountNotice, 1000);
+    }
+
+    installBuyGuard();
     if (root.document) {
         if (root.document.readyState === 'loading') {
-            root.document.addEventListener('DOMContentLoaded', mountPaperPanel, { once: true });
+            root.document.addEventListener('DOMContentLoaded', startPaperAccountUI, { once: true });
         } else {
-            mountPaperPanel();
+            startPaperAccountUI();
         }
     }
 })(window);
