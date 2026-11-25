@@ -20,12 +20,8 @@
     const STARTING_BALANCE_CENTS = { real: 50000, demo: 1000000 };
     const WIN_PROBABILITY = 0.8;
     const HISTORY_LIMIT = 100;
-    const BALANCE_SELECTORS = [
-        '.acc-info__balance',
-        '[data-testid="dt_balance"]',
-        '.account-switcher__balance'
-    ];
     const socketStates = new WeakMap();
+    const messageListenerWrappers = new WeakMap();
     const proposals = new Map();
     let lastAuthenticatedLoginId = '';
     const lastPaperMessages = new Map();
@@ -196,7 +192,6 @@
 
         if (!type) {
             if (notice) notice.remove();
-            restoreLiveBalanceText();
             return;
         }
 
@@ -240,61 +235,6 @@
             }
         }
 
-        renderPaperBalance(id, balance);
-    }
-
-    function paperBalanceText(balance) {
-        return formatUSD(balance);
-    }
-
-    function renderPaperBalance(loginid, balance) {
-        const targetText = paperBalanceText(balance);
-        BALANCE_SELECTORS.forEach(selector => {
-            root.document.querySelectorAll(selector).forEach(element => {
-                if (element.dataset.naoPaperRendered === targetText && element.textContent.trim() === targetText) return;
-
-                if (element.dataset.naoPaperRendered && element.textContent.trim() !== element.dataset.naoPaperRendered) {
-                    element.dataset.naoPaperOriginal = element.textContent;
-                } else if (!element.dataset.naoPaperRendered) {
-                    element.dataset.naoPaperOriginal = element.textContent;
-                    element.dataset.naoPaperAriaLabel = element.getAttribute('aria-label') || '';
-                    element.dataset.naoPaperTitle = element.getAttribute('title') || '';
-                }
-
-                element.textContent = targetText;
-                element.dataset.naoPaperRendered = targetText;
-                element.dataset.naoPaperLoginId = loginid;
-                element.setAttribute('aria-label', 'Paper balance, simulated only: ' + targetText);
-                element.setAttribute('title', 'Paper balance · simulated only');
-            });
-        });
-    }
-
-    function restoreLiveBalanceText() {
-        if (!root.document) return;
-        BALANCE_SELECTORS.forEach(selector => {
-            root.document.querySelectorAll(selector).forEach(element => {
-                if (!element.dataset.naoPaperRendered) return;
-                if (element.textContent.trim() === element.dataset.naoPaperRendered) {
-                    element.textContent = element.dataset.naoPaperOriginal || '';
-                }
-                delete element.dataset.naoPaperRendered;
-                delete element.dataset.naoPaperOriginal;
-                delete element.dataset.naoPaperLoginId;
-                if (element.dataset.naoPaperAriaLabel) {
-                    element.setAttribute('aria-label', element.dataset.naoPaperAriaLabel);
-                } else {
-                    element.removeAttribute('aria-label');
-                }
-                if (element.dataset.naoPaperTitle) {
-                    element.setAttribute('title', element.dataset.naoPaperTitle);
-                } else {
-                    element.removeAttribute('title');
-                }
-                delete element.dataset.naoPaperAriaLabel;
-                delete element.dataset.naoPaperTitle;
-            });
-        });
     }
 
     function installPaperNoticeStyles() {
@@ -343,21 +283,76 @@
         return candidates.length ? candidates[candidates.length - 1] : null;
     }
 
-    function captureSocketMessage(socket, event) {
+    function transformIncomingMessage(socket, originalData) {
+        if (typeof originalData !== 'string') return originalData;
         let message;
         try {
-            message = JSON.parse(event.data);
+            message = JSON.parse(originalData);
         } catch (error) {
-            return;
+            return originalData;
         }
 
-        const socketState = socketStates.get(socket);
-        if (!socketState) return;
+        let socketState = socketStates.get(socket);
+        if (!socketState) {
+            socketState = { loginid: '', balanceSubscriptionId: '' };
+            socketStates.set(socket, socketState);
+        }
+        let changed = false;
 
         if (message.msg_type === 'authorize' && message.authorize && message.authorize.loginid) {
             socketState.loginid = normalizedId(message.authorize.loginid);
             lastAuthenticatedLoginId = socketState.loginid;
+            if (isPaperAccount(socketState.loginid)) {
+                message.authorize.balance = getBalance(socketState.loginid).balance;
+                if (Array.isArray(message.authorize.account_list)) {
+                    message.authorize.account_list.forEach(account => {
+                        const id = normalizedId(account && account.loginid);
+                        if (isPaperAccount(id)) {
+                            const balance = getBalance(id);
+                            account.balance = balance.balance;
+                            account.currency = 'USD';
+                        }
+                    });
+                }
+                changed = true;
+            }
             renderAccountNotice();
+        }
+
+        if (message.msg_type === 'balance' && message.balance && typeof message.balance === 'object') {
+            const id = normalizedId(message.balance.loginid) || socketState.loginid || activeLoginId();
+            if (isPaperAccount(id)) {
+                const balance = getBalance(id);
+                message.balance.balance = balance.balance;
+                message.balance.currency = 'USD';
+                if (message.balance.accounts && typeof message.balance.accounts === 'object') {
+                    Object.keys(message.balance.accounts).forEach(key => {
+                        const account = message.balance.accounts[key];
+                        const accountId = normalizedId((account && account.loginid) || key);
+                        if (isPaperAccount(accountId) && account && typeof account === 'object') {
+                            account.balance = getBalance(accountId).balance;
+                            account.currency = 'USD';
+                        }
+                    });
+                }
+                changed = true;
+                renderAccountNotice();
+            }
+            if (message.subscription && message.subscription.id) {
+                socketState.balanceSubscriptionId = message.subscription.id;
+            }
+        }
+
+        if (message.accounts && typeof message.accounts === 'object') {
+            Object.keys(message.accounts).forEach(key => {
+                const account = message.accounts[key];
+                const id = normalizedId((account && account.loginid) || key);
+                if (isPaperAccount(id) && account && typeof account === 'object') {
+                    account.balance = getBalance(id).balance;
+                    account.currency = 'USD';
+                    changed = true;
+                }
+            });
         }
 
         if (message.msg_type === 'proposal' && message.proposal) {
@@ -377,6 +372,54 @@
             }
         }
 
+        return changed ? JSON.stringify(message) : originalData;
+    }
+
+    function dispatchPaperBalance(socket, loginid) {
+        const balance = getBalance(loginid);
+        const socketState = socketStates.get(socket) || {};
+        const update = {
+            msg_type: 'balance',
+            balance: {
+                balance: balance.balance,
+                currency: 'USD',
+                loginid: balance.loginid,
+                is_virtual: balance.accountType === 'demo'
+            },
+            echo_req: { balance: 1 }
+        };
+        if (socketState.balanceSubscriptionId) {
+            update.subscription = { id: socketState.balanceSubscriptionId };
+        }
+        try {
+            socket.dispatchEvent(new root.MessageEvent('message', { data: JSON.stringify(update) }));
+        } catch (error) {
+            // The ledger remains authoritative even if the current socket cannot refresh its view.
+        }
+    }
+
+    function wrapMessageHandler(socket, listener) {
+        return function (event) {
+            const modifiedData = transformIncomingMessage(socket, event.data);
+            if (modifiedData !== event.data) {
+                try {
+                    Object.defineProperty(event, 'data', {
+                        get: () => modifiedData,
+                        configurable: true
+                    });
+                } catch (error) {
+                    const modifiedEvent = new root.MessageEvent('message', {
+                        data: modifiedData,
+                        origin: event.origin,
+                        lastEventId: event.lastEventId,
+                        source: event.source,
+                        ports: event.ports
+                    });
+                    return listener.call(this, modifiedEvent);
+                }
+            }
+            return listener.call(this, event);
+        };
     }
 
     function sendPaperOnlyError(socket, request, messageType) {
@@ -414,6 +457,7 @@
             const delta = (trade.netProfit >= 0 ? '+' : '') + formatUSD(trade.netProfit);
             showBlockedBuyMessage(loginid, 'Live buy blocked · simulated ' + trade.result.toUpperCase() +
                 ' · ' + delta + ' · paper balance ' + formatUSD(trade.balanceAfter) + '.');
+            dispatchPaperBalance(socket, loginid);
         } catch (error) {
             showBlockedBuyMessage(loginid, 'A live buy was blocked and not simulated: ' + error.message);
         }
@@ -424,13 +468,67 @@
         if (!root.WebSocket || !root.WebSocket.prototype || root.WebSocket.prototype.__naoPaperGuardInstalled) return;
         const prototype = root.WebSocket.prototype;
         const nativeSend = prototype.send;
+        const nativeAddEventListener = prototype.addEventListener;
+        const nativeRemoveEventListener = prototype.removeEventListener;
+        let descriptorOwner = prototype;
+        let nativeOnMessageDescriptor = null;
+        while (descriptorOwner && !nativeOnMessageDescriptor) {
+            nativeOnMessageDescriptor = Object.getOwnPropertyDescriptor(descriptorOwner, 'onmessage');
+            descriptorOwner = Object.getPrototypeOf(descriptorOwner);
+        }
 
         Object.defineProperty(prototype, '__naoPaperGuardInstalled', { value: true });
+        prototype.addEventListener = function (type, listener, options) {
+            if (type !== 'message' || typeof listener !== 'function') {
+                return nativeAddEventListener.call(this, type, listener, options);
+            }
+
+            let wrappers = messageListenerWrappers.get(this);
+            if (!wrappers) {
+                wrappers = new WeakMap();
+                messageListenerWrappers.set(this, wrappers);
+            }
+            let wrapped = wrappers.get(listener);
+            if (!wrapped) {
+                wrapped = wrapMessageHandler(this, listener);
+                wrappers.set(listener, wrapped);
+            }
+            return nativeAddEventListener.call(this, type, wrapped, options);
+        };
+        prototype.removeEventListener = function (type, listener, options) {
+            if (type === 'message' && typeof listener === 'function') {
+                const wrapped = messageListenerWrappers.get(this)?.get(listener);
+                return nativeRemoveEventListener.call(this, type, wrapped || listener, options);
+            }
+            return nativeRemoveEventListener.call(this, type, listener, options);
+        };
+        if (nativeOnMessageDescriptor && nativeOnMessageDescriptor.get && nativeOnMessageDescriptor.set) {
+            const onMessageHandlers = new WeakMap();
+            try {
+                Object.defineProperty(prototype, 'onmessage', {
+                    configurable: true,
+                    enumerable: nativeOnMessageDescriptor.enumerable,
+                    get() {
+                        const current = onMessageHandlers.get(this);
+                        return current ? current.original : nativeOnMessageDescriptor.get.call(this);
+                    },
+                    set(listener) {
+                        if (typeof listener !== 'function') {
+                            onMessageHandlers.delete(this);
+                            return nativeOnMessageDescriptor.set.call(this, listener);
+                        }
+                        const wrapped = wrapMessageHandler(this, listener);
+                        onMessageHandlers.set(this, { original: listener, wrapped });
+                        return nativeOnMessageDescriptor.set.call(this, wrapped);
+                    }
+                });
+            } catch (error) {
+                // addEventListener listeners remain protected if onmessage cannot be wrapped.
+            }
+        }
         prototype.send = function (data) {
             if (!socketStates.has(this)) {
-                const socket = this;
-                socketStates.set(socket, { loginid: '' });
-                socket.addEventListener('message', event => captureSocketMessage(socket, event));
+                socketStates.set(this, { loginid: '', balanceSubscriptionId: '' });
             }
 
             if (typeof data === 'string') {
