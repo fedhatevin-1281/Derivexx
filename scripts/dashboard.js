@@ -107,6 +107,7 @@
 
     function getBalance(loginid) {
         const { id, account } = getAccount(loginid);
+        settleDueTrades(id, account);
         return {
             mode: 'paper',
             loginid: id,
@@ -114,6 +115,78 @@
             currency: 'USD',
             balance: dollars(account.balanceCents)
         };
+    }
+
+    function saveTrade(account, trade) {
+        account.trades.push(trade);
+        if (account.trades.length > HISTORY_LIMIT) {
+            account.trades.splice(0, account.trades.length - HISTORY_LIMIT);
+        }
+        saveState();
+    }
+
+    function settleTrade(loginid, tradeId) {
+        const { id, account } = getAccount(loginid);
+        const trade = account.trades.find(item => item.id === tradeId);
+        if (!trade || trade.status !== 'open') return trade || null;
+        const beforeSettlement = account.balanceCents;
+        const payoutCents = trade.modelResult === 'win' ? trade.potentialPayoutCents : 0;
+        account.balanceCents += payoutCents;
+        trade.status = 'closed';
+        trade.result = trade.modelResult;
+        trade.payout = dollars(payoutCents);
+        trade.netProfit = dollars(account.balanceCents - trade.balanceBeforeCents);
+        trade.balanceAfter = dollars(account.balanceCents);
+        trade.settledAt = new Date().toISOString();
+        trade.balanceBeforeSettlement = dollars(beforeSettlement);
+        delete trade.modelResult;
+        delete trade.potentialPayoutCents;
+        delete trade.balanceBeforeCents;
+        saveState();
+        return { ...trade };
+    }
+
+    function settleDueTrades(loginid, account) {
+        const now = Date.now();
+        let changed = false;
+        for (const trade of account.trades) {
+            if (trade.status === 'open' && Number(trade.settlementAt) <= now) {
+                settleTrade(loginid, trade.id);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    function openPaperTrade(options) {
+        if (!options || typeof options !== 'object') throw new Error('Provide a paper-trade configuration.');
+        const { id, account } = getAccount(options.loginid);
+        settleDueTrades(id, account);
+        const stakeCents = toCents(options.stake, 'Stake');
+        const payoutCents = toCents(options.payout, 'Payout');
+        if (payoutCents < stakeCents) throw new Error('Payout must be at least the stake (gross return on a win).');
+        if (stakeCents > account.balanceCents) throw new Error('The paper account does not have enough balance for this stake.');
+        const now = Date.now();
+        const beforeCents = account.balanceCents;
+        account.balanceCents -= stakeCents;
+        const trade = {
+            id: 'paper-' + now.toString(36) + '-' + root.Math.random().toString(36).slice(2, 8),
+            loginid: id,
+            status: 'open',
+            modelResult: root.Math.random() < WIN_PROBABILITY ? 'win' : 'loss',
+            stake: dollars(stakeCents),
+            potentialPayoutCents: payoutCents,
+            payout: 0,
+            netProfit: 0,
+            balanceBeforeCents: beforeCents,
+            balanceAfter: dollars(account.balanceCents),
+            settlementAt: Number(options.settlementAt) || now,
+            currency: 'USD',
+            simulated: true,
+            timestamp: new Date(now).toISOString()
+        };
+        saveTrade(account, trade);
+        return { ...trade, mode: 'paper', winProbability: WIN_PROBABILITY };
     }
 
     function simulateTrade(options) {
@@ -156,7 +229,8 @@
     }
 
     function getHistory(loginid) {
-        const { account } = getAccount(loginid);
+        const { id, account } = getAccount(loginid);
+        settleDueTrades(id, account);
         return account.trades.map(trade => ({ ...trade }));
     }
 
@@ -386,6 +460,8 @@
                     contractType: proposal.contract_type || echo.contract_type || (echo.parameters && echo.parameters.contract_type),
                     symbol: proposal.underlying || echo.underlying_symbol || (echo.parameters && echo.parameters.underlying_symbol),
                     currency: proposal.currency || echo.currency || (echo.parameters && echo.parameters.currency),
+                    duration: Number(proposal.duration ?? echo.duration ?? (echo.parameters && echo.parameters.duration)) || 0,
+                    durationUnit: proposal.duration_unit || echo.duration_unit || (echo.parameters && echo.parameters.duration_unit) || 's',
                     timestamp: Date.now()
                 });
                 if (proposals.size > 200) proposals.delete(proposals.keys().next().value);
@@ -509,6 +585,8 @@
             contractType: request.contract_type || '',
             symbol,
             currency: request.currency || 'USD',
+            duration: Number(request.duration) || 0,
+            durationUnit: request.duration_unit || 's',
             longcode,
             timestamp: Date.now()
         };
@@ -553,6 +631,8 @@
             contractType: parameters.contract_type || request.contract_type || '',
             symbol: parameters.underlying_symbol || parameters.symbol || request.symbol || '',
             currency: parameters.currency || request.currency || 'USD',
+            duration: Number(parameters.duration ?? request.duration) || 0,
+            durationUnit: parameters.duration_unit || request.duration_unit || 's',
             longcode: 'PAPER SIMULATION: ' + (parameters.contract_type || request.contract_type || 'contract') +
                 ' with a ' + PAYOUT_MULTIPLIER + 'x gross win payout model',
             timestamp: Date.now()
@@ -561,7 +641,9 @@
 
     function dispatchPaperContract(socket, contractState, request) {
         if (!contractState) return;
-        contractState.settlementDispatched = true;
+        if (contractState.contract.is_sold || contractState.contract.is_expired) {
+            contractState.settlementDispatched = true;
+        }
         const update = {
             msg_type: 'proposal_open_contract',
             proposal_open_contract: contractState.contract
@@ -582,6 +664,15 @@
         dispatchSyntheticMessage(socket, update);
     }
 
+    function paperDurationMs(quote, request) {
+        const parameters = request.parameters || {};
+        const duration = Number(quote.duration ?? parameters.duration ?? request.duration);
+        const unit = String(quote.durationUnit || parameters.duration_unit || request.duration_unit || 's').toLowerCase();
+        const multipliers = { t: 1000, s: 1000, m: 60000, h: 3600000, d: 86400000 };
+        if (!Number.isFinite(duration) || duration <= 0) return 2000;
+        return Math.max(1000, Math.min(86400000, Math.ceil(duration * (multipliers[unit] || 1000))));
+    }
+
     function completePaperBuy(socket, request, loginid, quote) {
         const amount = Number(quote.askPrice || request.price || (request.parameters && request.parameters.amount));
         if (!Number.isFinite(quote.payout) || quote.payout <= 0 || !Number.isFinite(amount) || amount <= 0) {
@@ -592,7 +683,9 @@
 
         try {
             if (quote.id) proposals.delete(quote.id);
-            const trade = simulateTrade({ loginid, stake: amount, payout: quote.payout });
+            const durationMs = paperDurationMs(quote, request);
+            const settlementAt = Date.now() + durationMs;
+            const trade = openPaperTrade({ loginid, stake: amount, payout: quote.payout, settlementAt });
             const now = Math.floor(Date.now() / 1000);
             const transactionId = ++nextPaperContractId;
             const contractId = ++nextPaperContractId;
@@ -605,19 +698,19 @@
                 underlying: symbol,
                 currency: 'USD',
                 date_start: now,
-                date_expiry: now,
+                date_expiry: Math.ceil(settlementAt / 1000),
                 purchase_time: now,
-                sell_time: now,
+                sell_time: 0,
                 buy_price: amount,
                 payout: quote.payout,
-                sell_price: trade.payout,
-                bid_price: trade.payout,
-                profit: trade.netProfit,
-                status: trade.result === 'win' ? 'won' : 'lost',
-                is_sold: true,
-                is_expired: true,
-                is_valid_to_sell: false,
-                is_virtual_trade: true,
+                sell_price: 0,
+                bid_price: 0,
+                profit: 0,
+                status: 'open',
+                is_sold: false,
+                is_expired: false,
+                is_valid_to_sell: true,
+                is_virtual_trade: false,
                 longcode,
                 transaction_ids: { buy: transactionId, sell: transactionId }
             };
@@ -647,13 +740,30 @@
                 }
             };
             dispatchSyntheticMessage(socket, buyResponse);
+            dispatchPaperContract(socket, contractState, request);
             root.setTimeout(() => {
-                if (!contractState.settlementDispatched) dispatchPaperContract(socket, contractState);
-            }, 200);
+                const settled = settleTrade(loginid, trade.id);
+                if (!settled) return;
+                const paid = settled.payout;
+                contract.sell_price = paid;
+                contract.bid_price = paid;
+                contract.profit = settled.netProfit;
+                contract.status = settled.result === 'win' ? 'won' : 'lost';
+                contract.is_sold = true;
+                contract.is_expired = true;
+                contract.is_valid_to_sell = false;
+                contract.sell_time = Math.floor(Date.now() / 1000);
+                contract.transaction_ids.sell = ++nextPaperContractId;
+                contractState.settlementDispatched = false;
+                dispatchPaperContract(socket, contractState);
+                const delta = (settled.netProfit >= 0 ? '+' : '') + formatUSD(settled.netProfit);
+                showBlockedBuyMessage(loginid, 'PAPER TRADE ' + settled.result.toUpperCase() +
+                    ' | ' + delta + ' | paper balance ' + formatUSD(settled.balanceAfter) + '. No broker order was placed.');
+                dispatchPaperBalance(socket, loginid);
+            }, durationMs);
 
-            const delta = (trade.netProfit >= 0 ? '+' : '') + formatUSD(trade.netProfit);
-            showBlockedBuyMessage(loginid, 'PAPER TRADE ' + trade.result.toUpperCase() +
-                ' | ' + delta + ' | paper balance ' + formatUSD(trade.balanceAfter) + '. No broker order was placed.');
+            showBlockedBuyMessage(loginid, 'PAPER TRADE OPEN | stake ' + formatUSD(trade.stake) +
+                ' | settlement in ' + Math.ceil(durationMs / 1000) + 's. No broker order was placed.');
             dispatchPaperBalance(socket, loginid);
         } catch (error) {
             const pending = { socket, request, loginid };
