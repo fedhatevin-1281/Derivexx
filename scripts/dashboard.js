@@ -19,15 +19,15 @@
     const DEMO_PREFIXES = ['VR', 'DEM', 'DOT'];
     const STARTING_BALANCE_CENTS = { real: 50000, demo: 1000000 };
     const WIN_PROBABILITY = 0.8;
+    const PAYOUT_MULTIPLIER = 2;
     const HISTORY_LIMIT = 100;
     const socketStates = new WeakMap();
     const messageListenerWrappers = new WeakMap();
     const proposals = new Map();
-    const pendingPaperQuotes = new Map();
     const paperContracts = new Map();
     let lastAuthenticatedLoginId = '';
     const lastPaperMessages = new Map();
-    let nextPaperRequestId = Date.now();
+    let nextPaperProposalId = Date.now();
     let nextPaperContractId = Date.now() * 100;
 
     function normalizedId(loginid) {
@@ -219,7 +219,7 @@
             heading.textContent = 'PAPER ACCOUNT · SIMULATED ONLY';
         }
         const detailText = formatUSD(balance) + ' paper balance · 80% simulated win probability. ' +
-            'This is not money held with Deriv. New live buy requests are blocked; no broker order is placed.';
+            'Live buys are blocked. Paper quotes and buys stay local; wins return 2× stake gross. Not money held with Deriv.';
         if (details.textContent !== detailText) details.textContent = detailText;
         const resultText = lastPaperMessages.get(id) || '';
         if (result.textContent !== resultText) result.textContent = resultText;
@@ -392,25 +392,6 @@
             }
         }
 
-        if (message.req_id !== undefined && pendingPaperQuotes.has(String(message.req_id))) {
-            const pending = pendingPaperQuotes.get(String(message.req_id));
-            pendingPaperQuotes.delete(String(message.req_id));
-            root.clearTimeout(pending.timeout);
-            if (message.error) {
-                failPaperBuy(pending, 'Quote request failed: ' + (message.error.message || message.error.code || 'unknown error'));
-            } else if (message.proposal) {
-                completePaperBuy(socket, pending.request, pending.loginid, {
-                    payout: Number(message.proposal.payout),
-                    askPrice: Number(message.proposal.ask_price),
-                    longcode: message.proposal.longcode || '',
-                    contractType: message.proposal.contract_type || pending.proposalRequest.contract_type,
-                    symbol: message.proposal.underlying || pending.proposalRequest.symbol
-                });
-            } else {
-                failPaperBuy(pending, 'Quote response did not include a payout.');
-            }
-        }
-
         return changed ? JSON.stringify(message) : originalData;
     }
 
@@ -506,29 +487,76 @@
         sendPaperOnlyError(pending.socket, pending.request, pending.messageType || 'buy', reason);
     }
 
-    function makeProposalRequest(request, reqId) {
-        const parameters = request.parameters || {};
-        const amount = Number(parameters.amount ?? request.price);
-        const contractType = parameters.contract_type || request.contract_type;
-        const symbol = parameters.underlying_symbol || parameters.symbol || request.underlying_symbol || request.symbol;
-        if (!Number.isFinite(amount) || amount <= 0 || !contractType || !symbol) return null;
+    function makePaperProposal(socket, request, loginid) {
+        const amount = Number(request.amount);
+        const symbol = request.symbol || request.underlying_symbol || '';
+        const basis = request.basis === 'payout' ? 'payout' : 'stake';
+        if (!Number.isFinite(amount) || amount <= 0) {
+            failPaperBuy({ socket, request, loginid, messageType: 'proposal' }, 'The paper quote had an invalid amount.');
+            return;
+        }
 
-        const proposalRequest = {
-            proposal: 1,
-            req_id: reqId,
-            amount,
-            basis: parameters.basis || 'stake',
-            contract_type: contractType,
-            currency: parameters.currency || request.currency || 'USD',
-            symbol
+        const askPrice = Number((basis === 'payout' ? amount / PAYOUT_MULTIPLIER : amount).toFixed(2));
+        const payout = Number((basis === 'payout' ? amount : amount * PAYOUT_MULTIPLIER).toFixed(2));
+        const proposalId = 'paper-proposal-' + (++nextPaperProposalId);
+        const longcode = 'PAPER SIMULATION: ' + request.contract_type + ' on ' + symbol +
+            ' with a ' + PAYOUT_MULTIPLIER + 'x gross win payout model';
+        const quote = {
+            id: proposalId,
+            payout,
+            askPrice,
+            accountId: normalizedId(loginid),
+            contractType: request.contract_type || '',
+            symbol,
+            currency: request.currency || 'USD',
+            longcode,
+            timestamp: Date.now()
         };
-        [
-            'duration', 'duration_unit', 'barrier', 'barrier2', 'selected_tick',
-            'multiplier', 'growth_rate', 'limit_order'
-        ].forEach(key => {
-            if (parameters[key] !== undefined) proposalRequest[key] = parameters[key];
+        proposals.set(proposalId, quote);
+        if (proposals.size > 200) proposals.delete(proposals.keys().next().value);
+
+        const proposal = {
+            id: proposalId,
+            ask_price: askPrice,
+            payout,
+            contract_type: quote.contractType,
+            currency: quote.currency,
+            underlying: quote.symbol,
+            longcode,
+            date_start: Math.floor(Date.now() / 1000),
+            date_expiry: Math.floor(Date.now() / 1000)
+        };
+        ['barrier', 'barrier2', 'selected_tick', 'duration', 'duration_unit'].forEach(key => {
+            if (request[key] !== undefined) proposal[key] = request[key];
         });
-        return proposalRequest;
+
+        const response = {
+            msg_type: 'proposal',
+            req_id: request.req_id,
+            echo_req: request,
+            proposal,
+            passthrough: request.passthrough
+        };
+        if (request.subscribe) response.subscription = { id: 'paper-proposal-sub-' + proposalId };
+        dispatchSyntheticMessage(socket, response);
+    }
+
+    function directPaperQuote(request, loginid) {
+        const parameters = request.parameters || {};
+        const basis = parameters.basis === 'payout' ? 'payout' : 'stake';
+        const amount = Number(parameters.amount ?? request.price);
+        if (!Number.isFinite(amount) || amount <= 0) return null;
+        return {
+            payout: Number((basis === 'payout' ? amount : amount * PAYOUT_MULTIPLIER).toFixed(2)),
+            askPrice: Number((basis === 'payout' ? amount / PAYOUT_MULTIPLIER : amount).toFixed(2)),
+            accountId: normalizedId(loginid),
+            contractType: parameters.contract_type || request.contract_type || '',
+            symbol: parameters.underlying_symbol || parameters.symbol || request.symbol || '',
+            currency: parameters.currency || request.currency || 'USD',
+            longcode: 'PAPER SIMULATION: ' + (parameters.contract_type || request.contract_type || 'contract') +
+                ' with a ' + PAYOUT_MULTIPLIER + 'x gross win payout model',
+            timestamp: Date.now()
+        };
     }
 
     function dispatchPaperContract(socket, contractState, request) {
@@ -633,34 +661,13 @@
         }
     }
 
-    function beginPaperBuy(socket, request, loginid, nativeSend) {
-        const quote = quoteForBuy(request, loginid);
-        if (quote) {
-            completePaperBuy(socket, request, loginid, quote);
+    function beginPaperBuy(socket, request, loginid) {
+        const quote = quoteForBuy(request, loginid) || directPaperQuote(request, loginid);
+        if (!quote) {
+            failPaperBuy({ socket, request, loginid }, 'The bot request did not include a valid stake amount.');
             return;
         }
-
-        const reqId = ++nextPaperRequestId;
-        const proposalRequest = makeProposalRequest(request, reqId);
-        const pending = { socket, request, loginid, proposalRequest, timeout: null, messageType: 'buy' };
-        if (!proposalRequest) {
-            failPaperBuy(pending, 'The bot request did not include enough details to request a quote.');
-            return;
-        }
-
-        pending.timeout = root.setTimeout(() => {
-            if (!pendingPaperQuotes.has(String(reqId))) return;
-            pendingPaperQuotes.delete(String(reqId));
-            failPaperBuy(pending, 'Deriv did not return a quote in time.');
-        }, 8000);
-        pendingPaperQuotes.set(String(reqId), pending);
-        try {
-            nativeSend.call(socket, JSON.stringify(proposalRequest));
-        } catch (error) {
-            pendingPaperQuotes.delete(String(reqId));
-            root.clearTimeout(pending.timeout);
-            failPaperBuy(pending, 'The quote request could not be sent.');
-        }
+        completePaperBuy(socket, request, loginid, quote);
     }
 
     function installBuyGuard() {
@@ -750,16 +757,21 @@
                     const loginid = isPaperAccount(selectedLoginId)
                         ? selectedLoginId
                         : socketState.loginid || selectedLoginId;
+                    const isProposal = Object.prototype.hasOwnProperty.call(request, 'proposal');
                     if (request.proposal_open_contract && request.contract_id &&
                         paperContracts.has(String(request.contract_id))) {
                         dispatchPaperContract(this, paperContracts.get(String(request.contract_id)), request);
+                        return;
+                    }
+                    if (isProposal && isPaperAccount(loginid)) {
+                        makePaperProposal(this, request, loginid);
                         return;
                     }
                     const isBuy = Object.prototype.hasOwnProperty.call(request, 'buy');
                     const isMultipleBuy = Object.prototype.hasOwnProperty.call(request, 'buy_contract_for_multiple_accounts');
                     if ((isBuy || isMultipleBuy) && isPaperAccount(loginid)) {
                         if (isBuy) {
-                            beginPaperBuy(this, request, loginid, nativeSend);
+                            beginPaperBuy(this, request, loginid);
                         } else {
                             failPaperBuy({
                                 socket: this,
