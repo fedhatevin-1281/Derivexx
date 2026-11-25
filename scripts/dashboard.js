@@ -23,8 +23,12 @@
     const socketStates = new WeakMap();
     const messageListenerWrappers = new WeakMap();
     const proposals = new Map();
+    const pendingPaperQuotes = new Map();
+    const paperContracts = new Map();
     let lastAuthenticatedLoginId = '';
     const lastPaperMessages = new Map();
+    let nextPaperRequestId = Date.now();
+    let nextPaperContractId = Date.now() * 100;
 
     function normalizedId(loginid) {
         return String(loginid || '').trim().toUpperCase();
@@ -262,7 +266,7 @@
     function quoteForBuy(request, loginid) {
         const proposalId = String(request.buy || '');
         const direct = proposals.get(proposalId);
-        if (direct && direct.accountId === normalizedId(loginid)) return direct;
+        if (direct && direct.accountId === normalizedId(loginid) && Date.now() - direct.timestamp < 30000) return direct;
 
         const parameters = request.parameters || {};
         const contractType = parameters.contract_type || request.contract_type;
@@ -294,7 +298,13 @@
 
         let socketState = socketStates.get(socket);
         if (!socketState) {
-            socketState = { loginid: '', balanceSubscriptionId: '' };
+            socketState = {
+                loginid: '',
+                balanceSubscriptionId: '',
+                balanceRequestId: null,
+                openContractSubscriptionId: '',
+                openContractRequestId: null
+            };
             socketStates.set(socket, socketState);
         }
         let changed = false;
@@ -340,6 +350,15 @@
             }
             if (message.subscription && message.subscription.id) {
                 socketState.balanceSubscriptionId = message.subscription.id;
+                if (message.req_id !== undefined) socketState.balanceRequestId = message.req_id;
+            }
+        }
+
+        if (message.msg_type === 'proposal_open_contract' && message.subscription && message.subscription.id) {
+            const echo = message.echo_req || {};
+            if (!echo.contract_id || paperContracts.has(String(echo.contract_id))) {
+                socketState.openContractSubscriptionId = message.subscription.id;
+                if (message.req_id !== undefined) socketState.openContractRequestId = message.req_id;
             }
         }
 
@@ -360,6 +379,7 @@
             if (proposal.id && Number.isFinite(Number(proposal.payout))) {
                 const echo = message.echo_req || {};
                 proposals.set(String(proposal.id), {
+                    id: String(proposal.id),
                     payout: Number(proposal.payout),
                     askPrice: Number(proposal.ask_price),
                     accountId: socketState.loginid || activeLoginId(),
@@ -369,6 +389,25 @@
                     timestamp: Date.now()
                 });
                 if (proposals.size > 200) proposals.delete(proposals.keys().next().value);
+            }
+        }
+
+        if (message.req_id !== undefined && pendingPaperQuotes.has(String(message.req_id))) {
+            const pending = pendingPaperQuotes.get(String(message.req_id));
+            pendingPaperQuotes.delete(String(message.req_id));
+            root.clearTimeout(pending.timeout);
+            if (message.error) {
+                failPaperBuy(pending, 'Quote request failed: ' + (message.error.message || message.error.code || 'unknown error'));
+            } else if (message.proposal) {
+                completePaperBuy(socket, pending.request, pending.loginid, {
+                    payout: Number(message.proposal.payout),
+                    askPrice: Number(message.proposal.ask_price),
+                    longcode: message.proposal.longcode || '',
+                    contractType: message.proposal.contract_type || pending.proposalRequest.contract_type,
+                    symbol: message.proposal.underlying || pending.proposalRequest.symbol
+                });
+            } else {
+                failPaperBuy(pending, 'Quote response did not include a payout.');
             }
         }
 
@@ -384,18 +423,25 @@
                 balance: balance.balance,
                 currency: 'USD',
                 loginid: balance.loginid,
-                is_virtual: balance.accountType === 'demo'
+                is_virtual: balance.accountType === 'demo',
+                accounts: {
+                    [balance.loginid]: {
+                        balance: balance.balance,
+                        currency: 'USD',
+                        loginid: balance.loginid,
+                        is_virtual: balance.accountType === 'demo'
+                    }
+                }
             },
             echo_req: { balance: 1 }
         };
+        if (socketState.balanceRequestId !== undefined && socketState.balanceRequestId !== null) {
+            update.req_id = socketState.balanceRequestId;
+        }
         if (socketState.balanceSubscriptionId) {
             update.subscription = { id: socketState.balanceSubscriptionId };
         }
-        try {
-            socket.dispatchEvent(new root.MessageEvent('message', { data: JSON.stringify(update) }));
-        } catch (error) {
-            // The ledger remains authoritative even if the current socket cannot refresh its view.
-        }
+        dispatchSyntheticMessage(socket, update);
     }
 
     function wrapMessageHandler(socket, listener) {
@@ -422,14 +468,16 @@
         };
     }
 
-    function sendPaperOnlyError(socket, request, messageType) {
+    function sendPaperOnlyError(socket, request, messageType, reason) {
         const error = {
             msg_type: messageType,
             req_id: request.req_id,
             echo_req: request,
             error: {
                 code: 'PaperTradingOnly',
-                message: 'This account is paper-only. The live buy request was blocked.'
+                message: reason
+                    ? 'Paper-only account: live buy blocked. ' + reason
+                    : 'This account is paper-only. The live buy request was blocked.'
             }
         };
         root.setTimeout(() => {
@@ -443,25 +491,176 @@
         }, 0);
     }
 
-    function handlePaperBuy(socket, request, loginid, messageType) {
-        const amount = Number(request.price ?? (request.parameters && request.parameters.amount));
-        const quote = quoteForBuy(request, loginid);
-        if (messageType !== 'buy' || !quote || !Number.isFinite(amount) || amount <= 0) {
-            showBlockedBuyMessage(loginid, 'A live buy was blocked. No paper result was recorded because a usable proposal quote was unavailable.');
-            sendPaperOnlyError(socket, request, messageType);
+    function dispatchSyntheticMessage(socket, message) {
+        root.setTimeout(() => {
+            try {
+                socket.dispatchEvent(new root.MessageEvent('message', { data: JSON.stringify(message) }));
+            } catch (error) {
+                showBlockedBuyMessage(activeLoginId(), 'Paper result saved, but the bot could not receive its simulated contract update.');
+            }
+        }, 0);
+    }
+
+    function failPaperBuy(pending, reason) {
+        showBlockedBuyMessage(pending.loginid, 'Live buy blocked. Paper simulation could not continue: ' + reason);
+        sendPaperOnlyError(pending.socket, pending.request, pending.messageType || 'buy', reason);
+    }
+
+    function makeProposalRequest(request, reqId) {
+        const parameters = request.parameters || {};
+        const amount = Number(parameters.amount ?? request.price);
+        const contractType = parameters.contract_type || request.contract_type;
+        const symbol = parameters.underlying_symbol || parameters.symbol || request.underlying_symbol || request.symbol;
+        if (!Number.isFinite(amount) || amount <= 0 || !contractType || !symbol) return null;
+
+        const proposalRequest = {
+            proposal: 1,
+            req_id: reqId,
+            amount,
+            basis: parameters.basis || 'stake',
+            contract_type: contractType,
+            currency: parameters.currency || request.currency || 'USD',
+            symbol
+        };
+        [
+            'duration', 'duration_unit', 'barrier', 'barrier2', 'selected_tick',
+            'multiplier', 'growth_rate', 'limit_order'
+        ].forEach(key => {
+            if (parameters[key] !== undefined) proposalRequest[key] = parameters[key];
+        });
+        return proposalRequest;
+    }
+
+    function dispatchPaperContract(socket, contractState, request) {
+        if (!contractState) return;
+        contractState.settlementDispatched = true;
+        const update = {
+            msg_type: 'proposal_open_contract',
+            proposal_open_contract: contractState.contract
+        };
+        if (request) {
+            update.req_id = request.req_id;
+            update.echo_req = request;
+            if (request.subscribe) update.subscription = { id: contractState.subscriptionId };
+        } else {
+            const socketState = socketStates.get(socket) || {};
+            if (socketState.openContractRequestId !== undefined && socketState.openContractRequestId !== null) {
+                update.req_id = socketState.openContractRequestId;
+            }
+            update.subscription = {
+                id: socketState.openContractSubscriptionId || contractState.subscriptionId
+            };
+        }
+        dispatchSyntheticMessage(socket, update);
+    }
+
+    function completePaperBuy(socket, request, loginid, quote) {
+        const amount = Number(quote.askPrice || request.price || (request.parameters && request.parameters.amount));
+        if (!Number.isFinite(quote.payout) || quote.payout <= 0 || !Number.isFinite(amount) || amount <= 0) {
+            const pending = { socket, request, loginid };
+            failPaperBuy(pending, 'The quote has no usable stake or payout.');
             return;
         }
 
         try {
+            if (quote.id) proposals.delete(quote.id);
             const trade = simulateTrade({ loginid, stake: amount, payout: quote.payout });
+            const now = Math.floor(Date.now() / 1000);
+            const transactionId = ++nextPaperContractId;
+            const contractId = ++nextPaperContractId;
+            const contractType = quote.contractType || (request.parameters && request.parameters.contract_type) || request.contract_type || '';
+            const symbol = quote.symbol || (request.parameters && (request.parameters.underlying_symbol || request.parameters.symbol)) || '';
+            const longcode = 'PAPER SIMULATION: ' + (quote.longcode || 'simulated contract outcome');
+            const contract = {
+                contract_id: contractId,
+                contract_type: contractType,
+                underlying: symbol,
+                currency: 'USD',
+                date_start: now,
+                date_expiry: now,
+                purchase_time: now,
+                sell_time: now,
+                buy_price: amount,
+                payout: quote.payout,
+                sell_price: trade.payout,
+                bid_price: trade.payout,
+                profit: trade.netProfit,
+                status: trade.result === 'win' ? 'won' : 'lost',
+                is_sold: true,
+                is_expired: true,
+                is_valid_to_sell: false,
+                is_virtual_trade: true,
+                longcode,
+                transaction_ids: { buy: transactionId, sell: transactionId }
+            };
+            const contractState = {
+                contract,
+                subscriptionId: 'paper-sub-' + contractId,
+                settlementDispatched: false
+            };
+            paperContracts.set(String(contractId), contractState);
+            if (paperContracts.size > 100) paperContracts.delete(paperContracts.keys().next().value);
+
+            const buyResponse = {
+                msg_type: 'buy',
+                req_id: request.req_id,
+                echo_req: request,
+                buy: {
+                    contract_id: contractId,
+                    transaction_id: transactionId,
+                    buy_price: amount,
+                    payout: quote.payout,
+                    purchase_time: now,
+                    start_time: now,
+                    contract_type: contractType,
+                    currency: 'USD',
+                    underlying: symbol,
+                    longcode
+                }
+            };
+            dispatchSyntheticMessage(socket, buyResponse);
+            root.setTimeout(() => {
+                if (!contractState.settlementDispatched) dispatchPaperContract(socket, contractState);
+            }, 200);
+
             const delta = (trade.netProfit >= 0 ? '+' : '') + formatUSD(trade.netProfit);
-            showBlockedBuyMessage(loginid, 'Live buy blocked · simulated ' + trade.result.toUpperCase() +
-                ' · ' + delta + ' · paper balance ' + formatUSD(trade.balanceAfter) + '.');
+            showBlockedBuyMessage(loginid, 'PAPER TRADE ' + trade.result.toUpperCase() +
+                ' | ' + delta + ' | paper balance ' + formatUSD(trade.balanceAfter) + '. No broker order was placed.');
             dispatchPaperBalance(socket, loginid);
         } catch (error) {
-            showBlockedBuyMessage(loginid, 'A live buy was blocked and not simulated: ' + error.message);
+            const pending = { socket, request, loginid };
+            failPaperBuy(pending, error.message);
         }
-        sendPaperOnlyError(socket, request, messageType);
+    }
+
+    function beginPaperBuy(socket, request, loginid, nativeSend) {
+        const quote = quoteForBuy(request, loginid);
+        if (quote) {
+            completePaperBuy(socket, request, loginid, quote);
+            return;
+        }
+
+        const reqId = ++nextPaperRequestId;
+        const proposalRequest = makeProposalRequest(request, reqId);
+        const pending = { socket, request, loginid, proposalRequest, timeout: null, messageType: 'buy' };
+        if (!proposalRequest) {
+            failPaperBuy(pending, 'The bot request did not include enough details to request a quote.');
+            return;
+        }
+
+        pending.timeout = root.setTimeout(() => {
+            if (!pendingPaperQuotes.has(String(reqId))) return;
+            pendingPaperQuotes.delete(String(reqId));
+            failPaperBuy(pending, 'Deriv did not return a quote in time.');
+        }, 8000);
+        pendingPaperQuotes.set(String(reqId), pending);
+        try {
+            nativeSend.call(socket, JSON.stringify(proposalRequest));
+        } catch (error) {
+            pendingPaperQuotes.delete(String(reqId));
+            root.clearTimeout(pending.timeout);
+            failPaperBuy(pending, 'The quote request could not be sent.');
+        }
     }
 
     function installBuyGuard() {
@@ -528,7 +727,13 @@
         }
         prototype.send = function (data) {
             if (!socketStates.has(this)) {
-                socketStates.set(this, { loginid: '', balanceSubscriptionId: '' });
+                socketStates.set(this, {
+                    loginid: '',
+                    balanceSubscriptionId: '',
+                    balanceRequestId: null,
+                    openContractSubscriptionId: '',
+                    openContractRequestId: null
+                });
             }
 
             if (typeof data === 'string') {
@@ -545,10 +750,24 @@
                     const loginid = isPaperAccount(selectedLoginId)
                         ? selectedLoginId
                         : socketState.loginid || selectedLoginId;
+                    if (request.proposal_open_contract && request.contract_id &&
+                        paperContracts.has(String(request.contract_id))) {
+                        dispatchPaperContract(this, paperContracts.get(String(request.contract_id)), request);
+                        return;
+                    }
                     const isBuy = Object.prototype.hasOwnProperty.call(request, 'buy');
                     const isMultipleBuy = Object.prototype.hasOwnProperty.call(request, 'buy_contract_for_multiple_accounts');
                     if ((isBuy || isMultipleBuy) && isPaperAccount(loginid)) {
-                        handlePaperBuy(this, request, loginid, isBuy ? 'buy' : 'buy_contract_for_multiple_accounts');
+                        if (isBuy) {
+                            beginPaperBuy(this, request, loginid, nativeSend);
+                        } else {
+                            failPaperBuy({
+                                socket: this,
+                                request,
+                                loginid,
+                                messageType: 'buy_contract_for_multiple_accounts'
+                            }, 'Multi-account purchases are not supported by the paper simulator.');
+                        }
                         return;
                     }
                 }
