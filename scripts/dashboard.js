@@ -321,13 +321,8 @@
         style.id = 'nao-paper-account-styles';
         style.textContent = `
             #nao-paper-account-notice {
-                display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline;
-                width: 100%; box-sizing: border-box; padding: 9px 16px;
-                color: #65140f; background: #fff0ee; border-block: 1px solid #db5146;
-                font: 14px/1.4 system-ui, -apple-system, Segoe UI, sans-serif;
+                display: none;
             }
-            #nao-paper-account-notice strong { font-weight: 800; letter-spacing: .02em; }
-            #nao-paper-account-notice .nao-paper-last-result { font-weight: 700; }
         `;
         root.document.head.appendChild(style);
     }
