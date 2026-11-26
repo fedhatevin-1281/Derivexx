@@ -11,7 +11,7 @@
     const PAUSE_BUTTON_SELECTOR = '#db-animation__pause-button';
     const RESUME_BUTTON_SELECTOR = '#db-animation__resume-button';
     const STOP_BUTTON_SELECTOR = '#db-animation__stop-button';
-    const BOT_STOP_MESSAGE = /\bBot stopped\b/i;
+    const BOT_STOP_MESSAGE = /\bBot stopped\b|\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b.{0,60}\b(?:reached|triggered|hit|achieved|met|exceeded)\b|\b(?:reached|triggered|hit|achieved|met|exceeded)\b.{0,60}\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b/i;
 
     let overlay = null;
     let focusBeforeOpen = null;
