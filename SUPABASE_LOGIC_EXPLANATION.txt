@@ -1,0 +1,255 @@
+/**
+ * PAPER ACCOUNT SUPABASE LOGIC - COMPLETE FLOW EXPLANATION
+ * 
+ * This document explains how paper trading accounts sync to Supabase
+ */
+
+// ============================================================================
+// STEP 1: ACCOUNT IDENTIFICATION & SETUP
+// ============================================================================
+
+PAPER_ACCOUNT_IDS = [
+  'ROT91160344',  // Real paper account ($500 starting balance)
+  'ROT91181979',  // Real paper account ($500 starting balance)
+  'ROT90099577',  // Real paper account ($500 starting balance)
+  'ROT92069282',  // Real paper account ($500 starting balance)
+  'ROT92069641',  // Real paper account ($500 starting balance)
+  'CR3441449',    // Real paper account ($500 starting balance)
+  'CR7865817'     // Real paper account ($500 starting balance)
+]
+
+DEMO_ACCOUNT_IDS = [
+  'VR*',          // Demo accounts ($10,000 starting balance)
+  'DEM*',         // Demo accounts ($10,000 starting balance)
+  'DOT*'          // Demo accounts ($10,000 starting balance)
+]
+
+STARTING_BALANCES = {
+  'real': 50000,  // $500 in cents
+  'demo': 1000000 // $10,000 in cents
+}
+
+// ============================================================================
+// STEP 2: WHEN YOU MAKE A TRADE (User Action)
+// ============================================================================
+
+USER TRADES:
+  1. dashboard.js → openPaperTrade() or simulateTrade()
+  2. Creates trade object with fields:
+     {
+       id: 'paper-...',           // Unique trade ID
+       loginid: 'ROT91181979',
+       status: 'open',
+       stake: 10.00,              // In USD dollars
+       payout: 20.00,             // In USD dollars
+       netProfit: 0,
+       modelResult: 'win'/'loss',
+       balanceBeforeCents: 50000, // In cents
+       balanceAfter: 49000.00,    // In USD dollars (after stake deduction)
+       settlementAt: timestamp,
+       potentialPayoutCents: 2000
+     }
+  3. Calls saveTrade(account, trade)
+  4. saveTrade() pushes trade to account.trades[] array
+  5. saveTrade() calls saveState()
+  6. saveState() calls localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+
+// ============================================================================
+// STEP 3: LOCALSTORAGE INTERCEPTION (sync-hook.js)
+// ============================================================================
+
+INTERCEPTION FLOW:
+  1. supabase-sync-hook.js PATCHES localStorage.setItem()
+  2. When dashboard.js calls localStorage.setItem(), the patch runs:
+     
+     root.localStorage.setItem = function (key, value) {
+       originalSetItem.call(this, key, value);  // Save to localStorage (original)
+       
+       if (key === 'nao_paper_trading_v1') {
+         console.log('[SupabaseSync] localStorage updated, queuing sync...');
+         debouncedSync();  // Trigger async sync to Supabase
+       }
+     }
+  
+  3. debouncedSync() WAITS 2 SECONDS (SYNC_DEBOUNCE_MS = 2000):
+     - Batches multiple rapid trades into one sync
+     - Prevents 100 database calls for rapid-fire trades
+     - After 2 seconds of no new trades, triggers syncAllTradesToSupabase()
+
+// ============================================================================
+// STEP 4: FIELD CONVERSION & NORMALIZATION
+// ============================================================================
+
+CONVERSION IN SYNC HOOK:
+  Dashboard trade format → Supabase format
+  
+  {
+    id: trade.id,                                    // ✓ Same
+    loginid: loginid,                               // ✓ Same (normalized to UPPERCASE)
+    result: trade.result || null,                   // ✓ 'win'/'loss'/null
+    status: trade.status || 'closed',               // ✓ 'open'/'closed'
+    
+    stake: parseFloat(trade.stake),                 // ✓ Convert "$10.00" string to 10.00
+    payout: parseFloat(trade.payout),               // ✓ Convert "$20.00" string to 20.00
+    netProfit: parseFloat(trade.netProfit),         // ✓ Convert to decimal
+    
+    balanceBefore: parseFloat(trade.balanceBeforeCents || 0) / 100,
+    // ⚠️ IMPORTANT: Convert from cents (50000) to dollars (500.00)
+    
+    balanceAfter: parseFloat(trade.balanceAfter),   // ✓ Already in dollars
+    
+    modelResult: trade.modelResult || null,         // ✓ 'win'/'loss'/null
+    potentialPayoutCents: trade.potentialPayoutCents,
+    settlementAt: trade.settlementAt,
+    settledAt: trade.settledAt || null
+  }
+
+// ============================================================================
+// STEP 5: SUPABASE ACCOUNT CREATION (data-access.js)
+// ============================================================================
+
+GETACCOUNT(loginid) LOGIC:
+  
+  1. Normalize loginid to UPPERCASE
+  2. Determine account type:
+     - If in PAPER_REAL_ACCOUNT_IDS → type = 'real'
+     - If starts with 'VR'/'DEM'/'DOT' → type = 'demo'
+     - Else → ERROR (not a paper account)
+  
+  3. Query Supabase: SELECT * FROM accounts WHERE loginid = 'ROT91181979'
+  
+  4. If account doesn't exist:
+     - Create new account record:
+       {
+         loginid: 'ROT91181979',
+         type: 'real',
+         balance_cents: 50000,     // $500 starting balance
+         currency: 'USD'
+       }
+     - INSERT into Supabase accounts table
+     - Return: { id: UUID, account: {...} }
+  
+  5. If account exists:
+     - Validate balance (if no trades and balance ≠ starting, reset it)
+     - Return existing account
+
+// ============================================================================
+// STEP 6: TRADE CREATION IN SUPABASE (data-access.js → client.js)
+// ============================================================================
+
+CREATETRADE(tradeData) FLOW:
+  
+  1. Get account ID from Supabase: await getAccount(loginid)
+  2. Build trade record with CORRECT field names:
+     {
+       account_id: accountId,            // Foreign key to accounts table
+       loginid: 'ROT91181979',
+       trade_id: tradeData.id,           // ✓ UNIQUE constraint
+       result: 'win'/'loss'/null,
+       status: 'open'/'closed',
+       stake: 10.00,
+       payout: 20.00,
+       net_profit: 0.00,                 // Note: snake_case!
+       balance_before: 500.00,
+       balance_after: 490.00,
+       model_result: 'win'/'loss'/null,  // Note: snake_case!
+       potential_payout_cents: 2000,
+       settlement_at: timestamp,
+       settled_at: null
+     }
+  
+  3. INSERT into trades table:
+     INSERT INTO trades (account_id, loginid, trade_id, result, status, ...)
+     VALUES (uuid, 'ROT91181979', 'paper-...', 'win', 'closed', ...)
+
+// ============================================================================
+// STEP 7: BALANCE TRACKING (Optional)
+// ============================================================================
+
+UPDATEBALANCE(loginid, newBalanceCents) LOGIC:
+  
+  1. Get account from Supabase
+  2. Update balance_cents:
+     UPDATE accounts SET balance_cents = 49000 WHERE loginid = 'ROT91181979'
+  
+  3. ALSO insert audit entry:
+     INSERT INTO balance_history (
+       account_id, loginid, previous_balance, new_balance, 
+       trade_id, event_type, notes
+     )
+     VALUES (...)
+
+// ============================================================================
+// STEP 8: AUTO-SYNC SAFETY NET
+// ============================================================================
+
+AUTO_SYNC TIMER (Every 30 seconds):
+  
+  1. Even if localStorage patch fails, auto-sync runs every 30 seconds
+  2. Full database sync to catch any missed trades
+  3. Prevents data loss if sync fails
+
+// ============================================================================
+// STEP 9: ON PAGE RELOAD (Initialize from Database)
+// ============================================================================
+
+INITIALIZEFROMSUPABASE() LOGIC:
+  
+  1. When page loads, fetch latest data from Supabase
+  2. Load all paper accounts from database
+  3. For each account, fetch trade history
+  4. Merge with localStorage (Supabase is source of truth)
+  5. This ensures fresh data across browser sessions
+
+// ============================================================================
+// SUMMARY - HOW IT ALL CONNECTS
+// ============================================================================
+
+USER TRADES
+    ↓
+dashboard.js (openPaperTrade/simulateTrade)
+    ↓
+localStorage.setItem() ← INTERCEPTED by sync-hook.js
+    ↓
+debouncedSync() [waits 2 seconds]
+    ↓
+syncAllTradesToSupabase()
+    ↓
+dataAccess.getAccount(loginid) ← Ensures account exists in DB
+    ↓
+dataAccess.createTrade(tradeForSupabase) ← Converts fields & inserts
+    ↓
+Supabase trades table ← FINAL DESTINATION
+
+// ============================================================================
+// POTENTIAL ISSUES & FIXES
+// ============================================================================
+
+ISSUE 1: RLS Policies blocked access
+FIX: Run supabase-rls-definitive-fix.sql ✅ DONE
+
+ISSUE 2: Field name mismatches (balanceBeforeCents vs balanceBefore)
+FIX: Sync hook converts them ✅ DONE in latest commit
+
+ISSUE 3: Account not recognized as paper account
+CHECK: Is loginid in PAPER_REAL_ACCOUNT_IDS list?
+FIX: Add loginid to list if missing
+
+ISSUE 4: Trades not syncing
+DEBUG: Check localStorage.setItem() is being called
+DEBUG: Check sync hook errors in console
+DEBUG: Check Supabase RLS policies are permissive
+
+// ============================================================================
+// HOW TO VERIFY IT'S WORKING
+// ============================================================================
+
+1. Make a trade on naotraders.com
+2. Wait 3-5 seconds
+3. Query Supabase:
+   SELECT * FROM trades ORDER BY created_at DESC LIMIT 1;
+4. If trade appears → ✅ WORKING
+5. If no trades → Debug with:
+   SELECT COUNT(*) FROM trades;
+   SELECT * FROM accounts WHERE loginid = 'ROT91181979';
+

@@ -1,0 +1,269 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║                 PAPER ACCOUNT SUPABASE SYNC ARCHITECTURE                    ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ BROWSER SIDE (Client)                                                       │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 1. USER MAKES A TRADE                                               │
+   │    ├─ Clicks "Buy" or "Sell"                                        │
+   │    ├─ dashboard.js → openPaperTrade()                               │
+   │    └─ Creates trade object & calls saveTrade()                      │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 2. SAVE TO LOCALSTORAGE                                             │
+   │    ├─ saveTrade() → saveState()                                     │
+   │    └─ localStorage.setItem('nao_paper_trading_v1', JSON.stringify(...))
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            │ ◄─── INTERCEPTED by supabase-sync-hook.js
+            │      (patches localStorage.setItem)
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 3. DEBOUNCE TIMER (2 seconds)                                       │
+   │    ├─ Waits to batch multiple trades                                │
+   │    ├─ Prevents 100 calls for 100 rapid trades                       │
+   │    └─ After 2 sec silence → triggers sync                           │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 4. READ FROM LOCALSTORAGE & PREPARE FOR SYNC                        │
+   │    ├─ Read: localStorage.getItem('nao_paper_trading_v1')           │
+   │    ├─ Parse JSON → state.accounts                                   │
+   │    └─ For each account: convert fields to Supabase format           │
+   │                                                                      │
+   │    FIELD CONVERSION:                                                │
+   │    ┌─ Dashboard          →    Supabase                             │
+   │    ├─ stake: "10.00"     →    stake: 10.00                         │
+   │    ├─ payout: "20.00"    →    payout: 20.00                        │
+   │    ├─ balanceBeforeCents →    balanceBefore (cents→dollars)        │
+   │    └─ balanceAfter       →    balance_after (rename, snake_case)   │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 5. IDENTIFY PAPER ACCOUNTS                                          │
+   │    ├─ Check if loginid in PAPER_REAL_ACCOUNT_IDS                   │
+   │    │  ├─ ROT91160344 ✓                                              │
+   │    │  ├─ ROT91181979 ✓                                              │
+   │    │  └─ ROT90099577 ✓                                              │
+   │    │                                                                 │
+   │    └─ Check if loginid starts with DEMO_PREFIXES                   │
+   │       ├─ VR* ✓                                                      │
+   │       ├─ DEM* ✓                                                     │
+   │       └─ DOT* ✓                                                     │
+   │                                                                      │
+   │    Result: type = 'real' or 'demo'                                 │
+   │    Starting balance = $500 (real) or $10,000 (demo)                │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 6. MAKE HTTP REQUEST TO SUPABASE                                    │
+   │    ├─ Via supabase-client.js                                        │
+   │    └─ Using Supabase JavaScript SDK (@supabase/supabase-js)        │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            └─────────────────────────────────┐
+                                              │
+                                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ INTERNET / SUPABASE API                                                     │
+│ (qnbqirxwgyktnpdmofvi.supabase.co)                                         │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+                                              │
+                                              ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ SUPABASE SERVER SIDE (Backend)                                              │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 7. ROW LEVEL SECURITY (RLS) CHECK                                   │
+   │    ├─ All 3 tables (accounts, trades, balance_history) have:        │
+   │    │  └─ PERMISSIVE policies (allow all access)                     │
+   │    └─ ✓ Request passes RLS checks                                   │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 8. ENSURE ACCOUNT EXISTS                                            │
+   │    ├─ Query: SELECT * FROM accounts WHERE loginid = 'ROT91181979'  │
+   │    │                                                                 │
+   │    ├─ If EXISTS:                                                    │
+   │    │  └─ Use existing account (get UUID)                            │
+   │    │                                                                 │
+   │    └─ If NOT EXISTS:                                                │
+   │       ├─ INSERT into accounts table:                                │
+   │       │  ├─ loginid: 'ROT91181979' (PRIMARY KEY)                   │
+   │       │  ├─ type: 'real'                                            │
+   │       │  ├─ balance_cents: 50000 ($500 starting)                   │
+   │       │  ├─ currency: 'USD'                                         │
+   │       │  ├─ created_at: NOW()                                       │
+   │       │  └─ id: UUID (auto-generated)                               │
+   │       └─ Now have account UUID for foreign key                      │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 9. INSERT TRADE RECORD                                              │
+   │    ├─ INSERT into trades table:                                     │
+   │    │  ├─ id: UUID (auto-generated)                                  │
+   │    │  ├─ account_id: UUID (foreign key to accounts)                │
+   │    │  ├─ loginid: 'ROT91181979'                                    │
+   │    │  ├─ trade_id: 'paper-xyz123abc' (UNIQUE)                      │
+   │    │  ├─ result: 'win' or 'loss' or NULL                           │
+   │    │  ├─ status: 'open' or 'closed'                                │
+   │    │  ├─ stake: 10.00                                              │
+   │    │  ├─ payout: 20.00                                             │
+   │    │  ├─ net_profit: 10.00                                         │
+   │    │  ├─ balance_before: 500.00                                    │
+   │    │  ├─ balance_after: 490.00                                     │
+   │    │  ├─ model_result: 'win' or 'loss' or NULL                     │
+   │    │  ├─ potential_payout_cents: 2000                              │
+   │    │  ├─ settlement_at: timestamp                                   │
+   │    │  ├─ settled_at: NULL (until trade settles)                    │
+   │    │  └─ created_at: NOW()                                         │
+   │    │                                                                 │
+   │    └─ ✓ Trade successfully inserted                                 │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 10. OPTIONAL: RECORD BALANCE HISTORY                                │
+   │     ├─ INSERT into balance_history table:                           │
+   │     │  ├─ account_id: UUID                                          │
+   │     │  ├─ loginid: 'ROT91181979'                                   │
+   │     │  ├─ previous_balance: 500.00                                  │
+   │     │  ├─ new_balance: 490.00                                       │
+   │     │  ├─ trade_id: UUID (reference to this trade)                │
+   │     │  ├─ event_type: 'trade_open' or 'trade_close'               │
+   │     │  └─ created_at: NOW()                                        │
+   │     └─ Audit trail of all balance changes                          │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            └──────────────────────────┐
+                                       │
+                                       ▼
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ SUPABASE POSTGRESQL DATABASE                                                │
+│                                                                             │
+│  TABLE: accounts                                                            │
+│  ├─ id (UUID, PRIMARY KEY)                                                 │
+│  ├─ loginid (TEXT, UNIQUE) = 'ROT91181979'                                │
+│  ├─ type (TEXT) = 'real'                                                   │
+│  ├─ balance_cents (INTEGER) = 50000                                        │
+│  ├─ currency (TEXT) = 'USD'                                                │
+│  ├─ created_at (TIMESTAMP)                                                 │
+│  └─ updated_at (TIMESTAMP)                                                 │
+│                                                                             │
+│  TABLE: trades                                                              │
+│  ├─ id (UUID, PRIMARY KEY)                                                 │
+│  ├─ account_id (UUID, FOREIGN KEY) → accounts.id                          │
+│  ├─ loginid (TEXT) = 'ROT91181979'                                        │
+│  ├─ trade_id (TEXT, UNIQUE) = 'paper-xyz123abc'                           │
+│  ├─ stake (DECIMAL) = 10.00                                                │
+│  ├─ payout (DECIMAL) = 20.00                                               │
+│  ├─ net_profit (DECIMAL) = 10.00                                           │
+│  ├─ balance_before (DECIMAL) = 500.00                                      │
+│  ├─ balance_after (DECIMAL) = 490.00                                       │
+│  ├─ result (TEXT) = 'win'/'loss'/NULL                                      │
+│  ├─ status (TEXT) = 'open'/'closed'                                        │
+│  ├─ model_result (TEXT) = 'win'/'loss'/NULL                                │
+│  ├─ potential_payout_cents (INTEGER) = 2000                                │
+│  ├─ settlement_at (BIGINT)                                                 │
+│  ├─ settled_at (TIMESTAMP)                                                 │
+│  └─ created_at (TIMESTAMP)                                                 │
+│                                                                             │
+│  TABLE: balance_history                                                     │
+│  ├─ id (UUID, PRIMARY KEY)                                                 │
+│  ├─ account_id (UUID, FOREIGN KEY)                                         │
+│  ├─ loginid (TEXT)                                                         │
+│  ├─ previous_balance (DECIMAL)                                             │
+│  ├─ new_balance (DECIMAL)                                                  │
+│  ├─ trade_id (UUID, FOREIGN KEY)                                           │
+│  ├─ event_type (TEXT)                                                      │
+│  └─ created_at (TIMESTAMP)                                                 │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+                                       │
+                                       ▼
+                                       
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 11. RESPONSE BACK TO CLIENT                                         │
+   │     ├─ { data: { id: UUID, ... }, error: null }                     │
+   │     └─ OR { data: null, error: "RLS policy violation" }             │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            └─────────────────────────────────┐
+                                              │
+                                              ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 12. CLIENT RECEIVES RESPONSE                                        │
+   │     ├─ If success: Log "[SupabaseSync] Created trade ID"            │
+   │     └─ If error: Log "[SupabaseSync] Error syncing trade"           │
+   │                                                                      │
+   │     Either way: Keep localStorage update (no data loss)             │
+   └────────┬─────────────────────────────────────────────────────────────┘
+            │
+            ▼
+   ┌──────────────────────────────────────────────────────────────────────┐
+   │ 13. AUTO-SYNC SAFETY NET (Every 30 seconds)                         │
+   │     ├─ Even if sync failed, auto-sync runs                          │
+   │     ├─ Catches any missed trades                                    │
+   │     └─ Ensures eventual consistency                                 │
+   └──────────────────────────────────────────────────────────────────────┘
+
+═══════════════════════════════════════════════════════════════════════════════
+
+KEY DESIGN PRINCIPLES:
+
+1. HYBRID APPROACH
+   ├─ localStorage = FAST (instant feedback)
+   └─ Supabase = PERSISTENT (across devices)
+
+2. NON-BLOCKING SYNC
+   ├─ If Supabase fails, trading continues
+   ├─ No data loss (localStorage backup)
+   └─ Eventually syncs when connection restores
+
+3. AUTOMATIC FIELD CONVERSION
+   ├─ Dashboard uses different field names
+   ├─ Sync hook converts to Supabase schema
+   └─ Application logic unchanged
+
+4. PAPER ACCOUNT FILTERING
+   ├─ Only known paper accounts sync
+   ├─ Real Deriv accounts NOT touched
+   └─ Prevents accidental data pollution
+
+5. DUPLICATE DETECTION
+   ├─ Checks if trade_id already exists
+   ├─ Prevents double-syncing same trade
+   └─ Idempotent operations
+
+6. BALANCE TRACKING
+   ├─ balance_history table for audit
+   ├─ Every change recorded
+   └─ Can reconcile state at any time
+
+═══════════════════════════════════════════════════════════════════════════════
+
+VERIFICATION CHECKLIST:
+
+✓ Paper account ID is in PAPER_REAL_ACCOUNT_IDS list?
+✓ RLS policies are PERMISSIVE (allow all)?
+✓ localStorage.setItem() gets called when trades saved?
+✓ Sync hook patches localStorage correctly?
+✓ Supabase credentials loaded (SUPABASE_URL + SUPABASE_ANON_KEY)?
+✓ Account created in Supabase accounts table?
+✓ Trade inserted into trades table with account_id foreign key?
+✓ No field name mismatches (balanceBefore vs balanceBeforeCents)?
+
+═══════════════════════════════════════════════════════════════════════════════
