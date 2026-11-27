@@ -280,11 +280,12 @@
     function captureRunStart(event) {
         const target = event.target;
         const button = target && typeof target.closest === 'function'
-            ? target.closest(RUN_BUTTON_SELECTOR)
+            ? (target.closest(RUN_BUTTON_SELECTOR) || target.closest('button, [role="button"]'))
             : null;
         if (!button) return;
 
-        const label = (button.innerText || button.textContent || '').trim();
+        const label = [button.innerText, button.textContent, button.getAttribute('aria-label'), button.title]
+            .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
         if (!/\bRun\b/i.test(label) || /\bStop\b/i.test(label)) return;
 
         try {
@@ -310,8 +311,8 @@
         const visibleButtonLabels = Array.from(document.querySelectorAll('button, [role="button"]'))
             .filter(isVisible)
             .map(function (button) {
-                return String(button.innerText || button.textContent || button.getAttribute('aria-label') || button.title || '')
-                    .replace(/\s+/g, ' ').trim().toLowerCase();
+                return [button.innerText, button.textContent, button.getAttribute('aria-label'), button.title]
+                    .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
             });
         const hasRunningControl = [stopButton, pauseButton, resumeButton].some(isVisible) ||
             visibleButtonLabels.some(function (label) {
@@ -370,6 +371,8 @@
     });
     installStopAlertHook();
     document.addEventListener('click', captureRunStart, true);
+    document.addEventListener('pointerdown', captureRunStart, true);
+    document.addEventListener('touchstart', captureRunStart, { capture: true, passive: true });
     document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') closeSummary();
     });
