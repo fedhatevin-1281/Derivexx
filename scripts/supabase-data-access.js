@@ -263,6 +263,31 @@
     }
 
     /**
+     * Query all paper accounts from Supabase
+     */
+    async function queryAccounts() {
+        try {
+            const sbClient = getSupabaseClient();
+            const allAccounts = await sbClient.queryAccounts();
+            
+            // Filter to only configured paper accounts
+            const configured = new Set([
+                ...PAPER_REAL_ACCOUNT_IDS,
+                ...DEMO_PREFIXES.flatMap(prefix => 
+                    ['1', '2', '3', '4', '5'].map(n => prefix + n)
+                )
+            ]);
+            
+            return allAccounts.filter(acc => 
+                configured.has(normalizedId(acc.loginid))
+            );
+        } catch (error) {
+            console.error('[DataAccess] queryAccounts failed:', error.message);
+            return [];
+        }
+    }
+
+    /**
      * Reset account to starting balance
      */
     async function resetAccount(loginid) {
@@ -306,6 +331,7 @@
         updateTrade,
         updateBalance,
         resetAccount,
+        queryAccounts,
         PAPER_REAL_ACCOUNT_IDS,
         DEMO_PREFIXES,
         STARTING_BALANCE_CENTS,

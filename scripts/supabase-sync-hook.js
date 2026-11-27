@@ -274,13 +274,26 @@
 
     // Auto-initialize when document is ready
     if (root.document) {
+        // Always log that this module is running
+        console.log('[SupabaseSync] Module loaded, waiting for DOMContentLoaded');
+        
         if (root.document.readyState === 'loading') {
             root.document.addEventListener('DOMContentLoaded', () => {
-                root.setTimeout(() => initialize(), 500);
+                console.log('[SupabaseSync] DOMContentLoaded fired, scheduling initialize()');
+                root.setTimeout(() => {
+                    console.log('[SupabaseSync] Calling initialize()');
+                    initialize();
+                }, 500);
             });
         } else {
-            root.setTimeout(() => initialize(), 500);
+            console.log('[SupabaseSync] Document already loaded, scheduling initialize()');
+            root.setTimeout(() => {
+                console.log('[SupabaseSync] Calling initialize()');
+                initialize();
+            }, 500);
         }
+    } else {
+        console.log('[SupabaseSync] No document object available');
     }
 
 })(typeof window !== 'undefined' ? window : global);
