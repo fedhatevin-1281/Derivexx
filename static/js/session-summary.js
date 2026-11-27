@@ -11,12 +11,13 @@
     const PAUSE_BUTTON_SELECTOR = '#db-animation__pause-button';
     const RESUME_BUTTON_SELECTOR = '#db-animation__resume-button';
     const STOP_BUTTON_SELECTOR = '#db-animation__stop-button';
-    const BOT_STOP_MESSAGE = /\bBot stopped\b|\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b.{0,60}\b(?:reached|triggered|hit|achieved|met|exceeded)\b|\b(?:reached|triggered|hit|achieved|met|exceeded)\b.{0,60}\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b/i;
+    const BOT_STOP_MESSAGE = /\bBot stopped\b|\bBot (?:is not running|has stopped|finished)\b|\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b.{0,60}\b(?:reached|triggered|hit|achieved|met|exceeded)\b|\b(?:reached|triggered|hit|achieved|met|exceeded)\b.{0,60}\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b/i;
 
     let overlay = null;
     let focusBeforeOpen = null;
     let runBaseline = null;
     let stopObserver = null;
+    let controlPoller = null;
     let botWasRunning = false;
     let stopSignalHandled = false;
 
@@ -252,14 +253,29 @@
         const stopButton = document.querySelector(STOP_BUTTON_SELECTOR);
         const pauseButton = document.querySelector(PAUSE_BUTTON_SELECTOR);
         const resumeButton = document.querySelector(RESUME_BUTTON_SELECTOR);
-        if (runBaseline && (stopButton || pauseButton || resumeButton)) {
+        const isVisible = function (element) {
+            if (!element || !element.getClientRects().length) return false;
+            const style = window.getComputedStyle(element);
+            return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+        };
+        const visibleButtonLabels = Array.from(document.querySelectorAll('button, [role="button"]'))
+            .filter(isVisible)
+            .map(function (button) {
+                return String(button.innerText || button.textContent || button.getAttribute('aria-label') || button.title || '')
+                    .replace(/\s+/g, ' ').trim().toLowerCase();
+            });
+        const hasRunningControl = [stopButton, pauseButton, resumeButton].some(isVisible) ||
+            visibleButtonLabels.some(function (label) {
+                return /^(?:pause|pause bot|stop|stop bot|resume|resume bot)$/.test(label);
+            });
+        if (runBaseline && hasRunningControl) {
             botWasRunning = true;
             return;
         }
 
         const runButton = document.querySelector(RUN_BUTTON_SELECTOR);
         const runLabel = runButton && (runButton.innerText || runButton.textContent || '').trim();
-        if (runBaseline && botWasRunning && runButton && /\bRun\b/i.test(runLabel)) {
+        if (runBaseline && botWasRunning && isVisible(runButton) && /\bRun\b/i.test(runLabel)) {
             handleStopSignal();
         }
     }
@@ -283,7 +299,14 @@
             }
             checkRunControlTransition();
         });
-        stopObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+        stopObserver.observe(document.body, {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'disabled']
+        });
+        if (!controlPoller) controlPoller = window.setInterval(checkRunControlTransition, 250);
         checkRunControlTransition();
     }
 
