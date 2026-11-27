@@ -94,12 +94,6 @@
             return String(value || '').replace(/\s+/g, ' ').trim().replace(/[:：]$/, '').toLowerCase();
         }
 
-        function isVisible(element) {
-            if (!element || !element.getClientRects().length) return false;
-            const style = window.getComputedStyle(element);
-            return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-        }
-
         function isStatValue(value, type) {
             const text = String(value || '').replace(/\s+/g, ' ').trim();
             if (!text) return false;
@@ -116,7 +110,7 @@
             const wanted = labels.map(normalizeLabel);
             const matches = Array.from(document.body.querySelectorAll('*'))
                 .filter(function (element) {
-                    return isVisible(element) && wanted.includes(normalizeLabel(element.innerText || element.textContent));
+                    return wanted.includes(normalizeLabel(element.innerText || element.textContent));
                 })
                 .sort(function (left, right) {
                     return left.querySelectorAll('*').length - right.querySelectorAll('*').length;
