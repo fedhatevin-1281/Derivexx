@@ -10,8 +10,12 @@
  * - On page load, latest data is fetched from Supabase
  */
 
+console.log('[SupabaseSync] File loaded - executing IIFE');
+
 (function (root) {
     'use strict';
+
+    console.log('[SupabaseSync] IIFE started, root:', typeof root);
 
     const STORAGE_KEY = 'nao_paper_trading_v1';
     const SUPABASE_SYNC_ENABLED = true;
@@ -75,32 +79,35 @@
                                 const existingTrade = await dataAccess.getTrade(trade.id);
                                 
                                 if (!existingTrade) {
-                                    // Create new trade in Supabase
-                                    await dataAccess.createTrade({
+                                    // Convert dashboard trade format to Supabase format
+                                    // Dashboard stores stakes in dollars, Supabase expects them as-is
+                                    const tradeForSupabase = {
                                         id: trade.id,
                                         loginid: loginid,
-                                        result: trade.result,
+                                        result: trade.result || null,
                                         status: trade.status || 'closed',
-                                        stake: trade.stake,
-                                        payout: trade.payout,
-                                        netProfit: trade.netProfit,
-                                        balanceBefore: trade.balanceBefore,
-                                        balanceAfter: trade.balanceAfter,
-                                        modelResult: trade.modelResult,
-                                        potentialPayoutCents: trade.potentialPayoutCents,
-                                        settlementAt: trade.settlementAt,
-                                        settledAt: trade.settledAt
-                                    });
-                                    console.log('[SupabaseSync] Created trade', trade.id);
+                                        stake: parseFloat(trade.stake) || 0,
+                                        payout: parseFloat(trade.payout) || 0,
+                                        netProfit: parseFloat(trade.netProfit) || 0,
+                                        balanceBefore: parseFloat(trade.balanceBeforeCents || 0) / 100,
+                                        balanceAfter: parseFloat(trade.balanceAfter) || 0,
+                                        modelResult: trade.modelResult || null,
+                                        potentialPayoutCents: trade.potentialPayoutCents || null,
+                                        settlementAt: trade.settlementAt || null,
+                                        settledAt: trade.settledAt || null
+                                    };
+                                    
+                                    await dataAccess.createTrade(tradeForSupabase);
+                                    console.log('[SupabaseSync] Created trade', trade.id, 'stake=', tradeForSupabase.stake);
                                 } else if (trade.status === 'closed' && existingTrade.status === 'open') {
                                     // Trade was settled, update Supabase
                                     await dataAccess.updateTrade(trade.id, {
-                                        result: trade.result,
+                                        result: trade.result || null,
                                         status: 'closed',
-                                        payout: trade.payout,
-                                        netProfit: trade.netProfit,
-                                        balanceAfter: trade.balanceAfter,
-                                        settledAt: trade.settledAt
+                                        payout: parseFloat(trade.payout) || 0,
+                                        netProfit: parseFloat(trade.netProfit) || 0,
+                                        balanceAfter: parseFloat(trade.balanceAfter) || 0,
+                                        settledAt: trade.settledAt || null
                                     });
                                     console.log('[SupabaseSync] Updated trade', trade.id);
                                 }
