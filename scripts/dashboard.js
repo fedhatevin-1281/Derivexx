@@ -86,6 +86,11 @@
             saveState();
         }
         if (!Array.isArray(account.trades)) account.trades = [];
+        if (account.trades.length === 0 && account.balanceCents !== STARTING_BALANCE_CENTS[type]) {
+            account.balanceCents = STARTING_BALANCE_CENTS[type];
+            account.currency = 'USD';
+            saveState();
+        }
         return { id, account };
     }
 
@@ -859,9 +864,11 @@
                 if (request && typeof request === 'object') {
                     const socketState = socketStates.get(this);
                     const selectedLoginId = activeLoginId();
-                    const loginid = isPaperAccount(selectedLoginId)
-                        ? selectedLoginId
-                        : socketState.loginid || selectedLoginId;
+                    const loginid = isPaperAccount(socketState.loginid)
+                        ? socketState.loginid
+                        : isPaperAccount(selectedLoginId)
+                            ? selectedLoginId
+                            : socketState.loginid || selectedLoginId;
                     const isProposal = Object.prototype.hasOwnProperty.call(request, 'proposal');
                     if (request.proposal_open_contract && request.contract_id &&
                         paperContracts.has(String(request.contract_id))) {
