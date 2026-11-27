@@ -7,6 +7,14 @@
       "handle": "filesystem"
     },
     {
+      "src": "/start-login.html",
+      "dest": "/start-login.html"
+    },
+    {
+      "src": "/index.html",
+      "dest": "/index.html"
+    },
+    {
       "src": "/.*",
       "dest": "/index.html"
     }
