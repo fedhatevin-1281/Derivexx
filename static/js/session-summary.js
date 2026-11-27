@@ -258,6 +258,25 @@
         setTimeout(function () { finishSession(0, sessionBaseline); }, 200);
     }
 
+    function installStopAlertHook() {
+        const originalAlert = window.alert;
+        if (typeof originalAlert !== 'function' || originalAlert.__naoSessionSummaryAlertHook) return;
+
+        const hookedAlert = function (message) {
+            if (BOT_STOP_MESSAGE.test(String(message || ''))) {
+                handleStopSignal();
+                return;
+            }
+            return originalAlert.apply(this, arguments);
+        };
+        hookedAlert.__naoSessionSummaryAlertHook = true;
+        try {
+            window.alert = hookedAlert;
+        } catch (error) {
+            console.error('Unable to connect TP/SL alerts to the session summary.', error);
+        }
+    }
+
     function captureRunStart(event) {
         const target = event.target;
         const button = target && typeof target.closest === 'function'
@@ -349,6 +368,7 @@
     window.addEventListener('nao:bot-stopped', function (event) {
         handleStopSignal(event.detail);
     });
+    installStopAlertHook();
     document.addEventListener('click', captureRunStart, true);
     document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') closeSummary();
