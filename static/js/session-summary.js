@@ -90,22 +90,58 @@
     }
 
     function readDashboardStats() {
-        const tiles = Array.from(document.querySelectorAll('.run-panel__tile'));
-        function tileValue(label) {
-            const tile = tiles.find(function (item) {
-                const title = item.querySelector('.run-panel__tile-title');
-                return title && title.textContent.trim() === label;
-            });
-            const value = tile && tile.querySelector('.run-panel__tile-content');
-            if (!value) throw new Error('The dashboard is missing the "' + label + '" statistic.');
-            return value.textContent.trim();
+        function normalizeLabel(value) {
+            return String(value || '').replace(/\s+/g, ' ').trim().replace(/[:：]$/, '').toLowerCase();
         }
 
-        const profit = parseMoney(tileValue('Total profit/loss'));
+        function isVisible(element) {
+            if (!element || !element.getClientRects().length) return false;
+            const style = window.getComputedStyle(element);
+            return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+        }
+
+        function isStatValue(value, type) {
+            const text = String(value || '').replace(/\s+/g, ' ').trim();
+            if (!text) return false;
+            if (type === 'count') return /^[\d,]+$/.test(text);
+            try {
+                parseMoney(text);
+                return true;
+            } catch (error) {
+                return false;
+            }
+        }
+
+        function statisticValue(labels, type) {
+            const wanted = labels.map(normalizeLabel);
+            const matches = Array.from(document.body.querySelectorAll('*'))
+                .filter(function (element) {
+                    return isVisible(element) && wanted.includes(normalizeLabel(element.innerText || element.textContent));
+                })
+                .sort(function (left, right) {
+                    return left.querySelectorAll('*').length - right.querySelectorAll('*').length;
+                });
+
+            for (const labelNode of matches) {
+                let container = labelNode;
+                for (let depth = 0; container && depth < 5; depth += 1, container = container.parentElement) {
+                    const siblings = Array.from(container.children || [])
+                        .filter(function (child) { return child !== labelNode && !child.contains(labelNode); });
+                    for (const sibling of siblings) {
+                        const value = String(sibling.innerText || sibling.textContent || '').replace(/\s+/g, ' ').trim();
+                        if (isStatValue(value, type)) return value;
+                    }
+                }
+            }
+
+            throw new Error('The dashboard is missing the "' + labels[0] + '" statistic or its value.');
+        }
+
+        const profit = parseMoney(statisticValue(['Total profit/loss', 'Total profit/loss:', 'Total profit'], 'money'));
         return {
-            trades: parseCount(tileValue('No. of runs'), 'trade count'),
-            won: parseCount(tileValue('Contracts won'), 'win count'),
-            lost: parseCount(tileValue('Contracts lost'), 'loss count'),
+            trades: parseCount(statisticValue(['No. of runs', 'Number of runs'], 'count'), 'trade count'),
+            won: parseCount(statisticValue(['Contracts won', 'Won contracts'], 'count'), 'win count'),
+            lost: parseCount(statisticValue(['Contracts lost', 'Lost contracts'], 'count'), 'loss count'),
             profit: profit.amount,
             currency: profit.currency
         };
