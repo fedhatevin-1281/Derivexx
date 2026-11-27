@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Supabase Connection Test</title>
+    <style>
+        body {
+            font-family: monospace;
+            background: #1e1e1e;
+            color: #d4d4d4;
+            padding: 20px;
+            margin: 0;
+        }
+        h1 {
+            color: #4ec9b0;
+            border-bottom: 2px solid #4ec9b0;
+            padding-bottom: 10px;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 15px;
+            border-radius: 5px;
+            border-left: 4px solid;
+        }
+        .success {
+            background: #1a3a1a;
+            border-color: #4ade80;
+            color: #4ade80;
+        }
+        .error {
+            background: #3a1a1a;
+            border-color: #ef4444;
+            color: #ef4444;
+        }
+        .info {
+            background: #1a2a3a;
+            border-color: #60a5fa;
+            color: #60a5fa;
+        }
+        .loading {
+            background: #3a3a1a;
+            border-color: #facc15;
+            color: #facc15;
+        }
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            margin: 20px 0;
+        }
+        td, th {
+            border: 1px solid #444;
+            padding: 10px;
+            text-align: left;
+        }
+        th {
+            background: #2d2d2d;
+        }
+        .check-pass {
+            color: #4ade80;
+        }
+        .check-fail {
+            color: #ef4444;
+        }
+        code {
+            background: #2d2d2d;
+            padding: 2px 6px;
+            border-radius: 3px;
+        }
+        button {
+            background: #4ec9b0;
+            color: #1e1e1e;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-family: monospace;
+            font-weight: bold;
+            margin-top: 10px;
+        }
+        button:hover {
+            background: #3aa894;
+        }
+    </style>
+</head>
+<body>
+    <h1>🔍 Supabase Connection Diagnostic</h1>
+    
+    <div id="status" class="status info">
+        Loading test modules...
+    </div>
+
+    <!-- Load Supabase modules -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="scripts/supabase-client.js?v=test"></script>
+    <script src="scripts/supabase-data-access.js?v=test"></script>
+
+    <script>
+        async function runTests() {
+            const statusDiv = document.getElementById('status');
+            let html = '<h2>Test Results:</h2>\n';
+
+            // Test 1: Check modules loaded
+            html += '<h3>Module Availability</h3>\n<table>\n';
+            
+            const moduleChecks = [
+                { name: '@supabase/supabase-js', value: typeof window.supabase !== 'undefined' },
+                { name: 'NaoSupabaseClient', value: typeof window.NaoSupabaseClient !== 'undefined' },
+                { name: 'NaoSupabaseDataAccess', value: typeof window.NaoSupabaseDataAccess !== 'undefined' },
+                { name: 'localStorage', value: typeof localStorage !== 'undefined' }
+            ];
+
+            for (const check of moduleChecks) {
+                const status = check.value ? '<span class="check-pass">✓</span>' : '<span class="check-fail">✗</span>';
+                html += `<tr><td>${check.name}</td><td>${status}</td></tr>\n`;
+            }
+            html += '</table>\n';
+
+            // Test 2: Try to connect
+            html += '<h3>Supabase Connection Test</h3>\n';
+            
+            if (window.NaoSupabaseClient) {
+                try {
+                    statusDiv.className = 'status loading';
+                    statusDiv.innerHTML = html + '<p>🔄 Testing connection to Supabase...</p>';
+
+                    const result = await window.NaoSupabaseClient.queryAccounts({});
+                    
+                    html += '<div class="status success">\n';
+                    html += '✅ <strong>Supabase Connection SUCCESS!</strong><br>\n';
+                    html += `Found ${result.length} accounts in database<br>\n`;
+                    
+                    if (result.length > 0) {
+                        html += '<h4>Sample Account:</h4>\n<pre>' + JSON.stringify(result[0], null, 2) + '</pre>\n';
+                    } else {
+                        html += '<p><strong>No accounts in database yet.</strong> This is normal on first deployment.</p>\n';
+                        html += '<p>Accounts are created when you make your first trade.</p>\n';
+                    }
+                    
+                    html += '</div>\n';
+
+                } catch (error) {
+                    html += '<div class="status error">\n';
+                    html += '❌ <strong>Supabase Connection FAILED</strong><br>\n';
+                    html += `Error: ${error.message}<br>\n`;
+                    html += `<details><summary>Full error details</summary><pre>${JSON.stringify(error, null, 2)}</pre></details>\n`;
+                    html += '</div>\n';
+
+                    html += '<h4>Troubleshooting:</h4>\n';
+                    html += '<ul>\n';
+                    html += '<li>Check if Supabase credentials in <code>supabase-client.js</code> are correct</li>\n';
+                    html += '<li>Verify RLS policies are set to PERMISSIVE</li>\n';
+                    html += '<li>Check if Supabase project is active</li>\n';
+                    html += '<li>Check browser network tab for failed requests</li>\n';
+                    html += '</ul>\n';
+                }
+            } else {
+                html += '<div class="status error">\n';
+                html += '❌ <strong>NaoSupabaseClient not loaded</strong><br>\n';
+                html += 'The supabase-client.js script failed to load.\n';
+                html += '</div>\n';
+            }
+
+            statusDiv.className = 'status';
+            statusDiv.innerHTML = html;
+
+            // Add manual test button
+            const btn = document.createElement('button');
+            btn.textContent = '🔄 Re-run Test';
+            btn.onclick = runTests;
+            statusDiv.appendChild(btn);
+        }
+
+        // Run tests when page loads
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', runTests);
+        } else {
+            runTests();
+        }
+    </script>
+</body>
+</html>
