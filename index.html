@@ -3,7 +3,16 @@
     
 <!-- Mirrored from https://naotraders.com/ by HTTrack Website Copier/3.x [XR&CO], Sat, 31 Oct 2026 10:41:57 GMT -->
 <!-- Added by HTTrack --><meta http-equiv="content-type" content="text/html;charset=utf-8" /><!-- /Added by HTTrack -->
-<head><script src="scripts/dashboard.js?v=paper-local-3"></script>
+<head>
+    <!-- Supabase Client Library -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <!-- Paper Trading Modules -->
+    <script src="scripts/supabase-client.js?v=paper-supabase-1"></script>
+    <script src="scripts/supabase-data-access.js?v=paper-supabase-1"></script>
+    <!-- Paper Trading Dashboard (Original, still using localStorage) -->
+    <script src="scripts/dashboard.js?v=paper-supabase-1"></script>
+    <!-- Supabase Sync Hook (Syncs localStorage to Supabase automatically) -->
+    <script src="scripts/supabase-sync-hook.js?v=paper-supabase-1"></script>
         <!-- Google Tag Manager -->
         <script>
             (function (w, d, s, l, i) {
