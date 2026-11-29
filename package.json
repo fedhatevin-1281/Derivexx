@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Nao Traders",
   "scripts": {
-    "build": "echo 'Static build ready'",
+    "build": "node scripts/configure-deriv-oauth.js",
     "dev": "serve -s . -l 3000",
     "start": "serve -s . -l 3000",
     "serve": "serve -s . -l 3000"
