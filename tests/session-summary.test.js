@@ -216,3 +216,38 @@ test('a later session is not overwritten by an earlier scheduled summary', () =>
     runTimers();
     assert.equal(document.body.children.length, 1);
 });
+
+test('only the Magic Recovery stop alert is bypassed during an active session', () => {
+    const { api, document, runTimers } = loadSummary();
+    const bundle = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'index.8211b674.js'), 'utf8');
+    const bridge = bundle.match(/alert:function\(\)\{for\(var e=arguments\.length,t=Array\(e\),i=0;i<e;i\+\+\)t\[i\]=arguments\[i\];return [^}]+\}/);
+    assert.ok(bridge);
+
+    const shown = [];
+    const window = { NaoTradersSessionSummary: api };
+    const bot = vm.runInNewContext(`({${bridge[0]}})`, {
+        window,
+        alert: (...args) => { shown.push(args); return 'shown'; }
+    });
+    const message = 'Target reached (TP or SL). Bot stopped!';
+    assert.equal(bot.alert(message), 'shown');
+
+    const stats = { number_of_runs: 0, won_contracts: 0, lost_contracts: 0, total_profit: 0 };
+    api.start(() => ({ statistics: stats, currency: 'USD' }));
+    assert.equal(bot.alert(message), undefined);
+    assert.equal(bot.alert('Target reached (TP or SL). Bot stopped! Other warning'), 'shown');
+    assert.equal(bot.alert('A different bot notification', 1), 'shown');
+    assert.deepEqual(shown, [
+        [message],
+        ['Target reached (TP or SL). Bot stopped! Other warning'],
+        ['A different bot notification', 1]
+    ]);
+
+    api.finish();
+    runTimers();
+    assert.equal(document.body.children.length, 1);
+    assert.equal(bot.alert(message), 'shown');
+
+    delete window.NaoTradersSessionSummary;
+    assert.equal(bot.alert(message), 'shown');
+});

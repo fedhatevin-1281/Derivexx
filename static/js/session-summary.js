@@ -189,12 +189,18 @@
         setTimeout(function () { display(0); }, 200);
     }
 
+    function shouldSuppressBotAlert(message) {
+        return !!activeSession && !activeSession.finishing &&
+            message === 'Target reached (TP or SL). Bot stopped!';
+    }
+
     window.NaoTradersSessionSummary = {
         show: showSummary,
         close: closeSummary,
         calculateDelta: calculateDelta,
         start: startSession,
-        finish: finishSession
+        finish: finishSession,
+        shouldSuppressBotAlert: shouldSuppressBotAlert
     };
 
     document.addEventListener('keydown', function (event) {
