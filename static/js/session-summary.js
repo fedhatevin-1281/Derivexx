@@ -7,31 +7,9 @@
         won: 5,
         lost: 1
     };
-    const RUN_BUTTON_SELECTOR = '#db-animation__run-button';
-    const PAUSE_BUTTON_SELECTOR = '#db-animation__pause-button';
-    const RESUME_BUTTON_SELECTOR = '#db-animation__resume-button';
-    const STOP_BUTTON_SELECTOR = '#db-animation__stop-button';
-    const BOT_STOP_MESSAGE = /\bBot stopped\b|\bBot (?:is not running|has stopped|finished)\b|\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b.{0,60}\b(?:reached|triggered|hit|achieved|met|exceeded)\b|\b(?:reached|triggered|hit|achieved|met|exceeded)\b.{0,60}\b(?:take[- ]profit|stop[- ]loss|(?:profit|loss) threshold|TP|SL)\b/i;
-
     let overlay = null;
     let focusBeforeOpen = null;
-    let runBaseline = null;
-    let stopObserver = null;
-    let controlPoller = null;
-    let botWasRunning = false;
-    let stopSignalHandled = false;
-
-    function parseCount(value, label) {
-        const normalized = String(value).replace(/[,\u00a0\s]/g, '');
-        if (!/^\d+$/.test(normalized)) {
-            throw new Error('The session summary could not read ' + label + '.');
-        }
-        const count = Number(normalized);
-        if (!Number.isSafeInteger(count)) {
-            throw new Error('The session summary received an invalid ' + label + '.');
-        }
-        return count;
-    }
+    let activeSession = null;
 
     function parseMoney(value) {
         const text = String(value).replace(/[−–]/g, '-').trim();
@@ -86,58 +64,6 @@
             won: won,
             lost: lost,
             winRate: (trades ? Math.round(won / trades * 100) : 0) + '%'
-        };
-    }
-
-    function readDashboardStats() {
-        function normalizeLabel(value) {
-            return String(value || '').replace(/\s+/g, ' ').trim().replace(/[:：]$/, '').toLowerCase();
-        }
-
-        function isStatValue(value, type) {
-            const text = String(value || '').replace(/\s+/g, ' ').trim();
-            if (!text) return false;
-            if (type === 'count') return /^[\d,]+$/.test(text);
-            try {
-                parseMoney(text);
-                return true;
-            } catch (error) {
-                return false;
-            }
-        }
-
-        function statisticValue(labels, type) {
-            const wanted = labels.map(normalizeLabel);
-            const matches = Array.from(document.body.querySelectorAll('*'))
-                .filter(function (element) {
-                    return wanted.includes(normalizeLabel(element.innerText || element.textContent));
-                })
-                .sort(function (left, right) {
-                    return left.querySelectorAll('*').length - right.querySelectorAll('*').length;
-                });
-
-            for (const labelNode of matches) {
-                let container = labelNode;
-                for (let depth = 0; container && depth < 5; depth += 1, container = container.parentElement) {
-                    const siblings = Array.from(container.children || [])
-                        .filter(function (child) { return child !== labelNode && !child.contains(labelNode); });
-                    for (const sibling of siblings) {
-                        const value = String(sibling.innerText || sibling.textContent || '').replace(/\s+/g, ' ').trim();
-                        if (isStatValue(value, type)) return value;
-                    }
-                }
-            }
-
-            throw new Error('The dashboard is missing the "' + labels[0] + '" statistic or its value.');
-        }
-
-        const profit = parseMoney(statisticValue(['Total profit/loss', 'Total profit/loss:', 'Total profit'], 'money'));
-        return {
-            trades: parseCount(statisticValue(['No. of runs', 'Number of runs'], 'count'), 'trade count'),
-            won: parseCount(statisticValue(['Contracts won', 'Won contracts'], 'count'), 'win count'),
-            lost: parseCount(statisticValue(['Contracts lost', 'Lost contracts'], 'count'), 'loss count'),
-            profit: profit.amount,
-            currency: profit.currency
         };
     }
 
@@ -221,167 +147,59 @@
         return true;
     }
 
-    function finishSession(attempt, baseline) {
-        const sessionBaseline = typeof baseline === 'undefined' ? runBaseline : baseline;
-        if (!sessionBaseline) {
-            console.error('Unable to display the session summary because the bot start statistics were not captured.');
-            return;
-        }
-
-        try {
-            showSummary(calculateDelta(sessionBaseline, readDashboardStats()));
-            if (runBaseline === sessionBaseline) {
-                runBaseline = null;
-                botWasRunning = false;
-            }
-        } catch (error) {
-            if (attempt < 4) {
-                setTimeout(function () { finishSession(attempt + 1, sessionBaseline); }, 200);
-                return;
-            }
-            console.error('Unable to calculate the completed session summary.', error);
-        }
+    function readSessionStats(readState) {
+        const state = readState();
+        const stats = state.statistics;
+        return normalizeStats({
+            trades: stats.number_of_runs,
+            won: stats.won_contracts,
+            lost: stats.lost_contracts,
+            profit: stats.total_profit,
+            currency: state.currency
+        });
     }
 
-    function handleStopSignal(summary) {
-        if (summary) {
-            if (showSummary(summary)) {
-                runBaseline = null;
-                botWasRunning = false;
-                stopSignalHandled = true;
-                return;
-            }
-        }
-        if (stopSignalHandled) return;
-        stopSignalHandled = true;
-        const sessionBaseline = runBaseline;
-        setTimeout(function () { finishSession(0, sessionBaseline); }, 200);
-    }
-
-    function installStopAlertHook() {
-        const originalAlert = window.alert;
-        if (typeof originalAlert !== 'function' || originalAlert.__naoSessionSummaryAlertHook) return;
-
-        const hookedAlert = function (message) {
-            if (BOT_STOP_MESSAGE.test(String(message || ''))) {
-                handleStopSignal();
-                return;
-            }
-            return originalAlert.apply(this, arguments);
-        };
-        hookedAlert.__naoSessionSummaryAlertHook = true;
+    function startSession(readState) {
         try {
-            window.alert = hookedAlert;
+            activeSession = { readState: readState, baseline: readSessionStats(readState), finishing: false };
         } catch (error) {
-            console.error('Unable to connect TP/SL alerts to the session summary.', error);
-        }
-    }
-
-    function captureRunStart(event) {
-        const target = event.target;
-        const button = target && typeof target.closest === 'function'
-            ? (target.closest(RUN_BUTTON_SELECTOR) || target.closest('button, [role="button"]'))
-            : null;
-        if (!button) return;
-
-        const label = [button.innerText, button.textContent, button.getAttribute('aria-label'), button.title]
-            .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-        if (!/\bRun\b/i.test(label) || /\bStop\b/i.test(label)) return;
-
-        try {
-            runBaseline = readDashboardStats();
-            stopSignalHandled = false;
-            botWasRunning = false;
-        } catch (error) {
-            runBaseline = null;
-            botWasRunning = false;
+            activeSession = null;
             console.error('Unable to capture statistics at bot start.', error);
         }
     }
 
-    function checkRunControlTransition() {
-        const stopButton = document.querySelector(STOP_BUTTON_SELECTOR);
-        const pauseButton = document.querySelector(PAUSE_BUTTON_SELECTOR);
-        const resumeButton = document.querySelector(RESUME_BUTTON_SELECTOR);
-        const isVisible = function (element) {
-            if (!element || !element.getClientRects().length) return false;
-            const style = window.getComputedStyle(element);
-            return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-        };
-        const visibleButtonLabels = Array.from(document.querySelectorAll('button, [role="button"]'))
-            .filter(isVisible)
-            .map(function (button) {
-                return [button.innerText, button.textContent, button.getAttribute('aria-label'), button.title]
-                    .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim().toLowerCase();
-            });
-        const hasRunningControl = [stopButton, pauseButton, resumeButton].some(isVisible) ||
-            visibleButtonLabels.some(function (label) {
-                return /^(?:pause|pause bot|stop|stop bot|resume|resume bot)$/.test(label);
-            });
-        if (runBaseline && hasRunningControl) {
-            botWasRunning = true;
-            return;
-        }
+    function finishSession() {
+        const session = activeSession;
+        if (!session || session.finishing) return;
+        session.finishing = true;
 
-        const runButton = document.querySelector(RUN_BUTTON_SELECTOR);
-        const runLabel = runButton && (runButton.innerText || runButton.textContent || '').trim();
-        if (runBaseline && botWasRunning && isVisible(runButton) && /\bRun\b/i.test(runLabel)) {
-            handleStopSignal();
-        }
-    }
-
-    function nodeContainsStopMessage(node) {
-        return !!node && BOT_STOP_MESSAGE.test(String(node.textContent || node.nodeValue || ''));
-    }
-
-    function installStopObserver() {
-        if (!document.body || stopObserver) return;
-        stopObserver = new MutationObserver(function (records) {
-            for (const record of records) {
-                if (record.type === 'characterData' && nodeContainsStopMessage(record.target.parentElement)) {
-                    handleStopSignal();
-                    break;
+        function display(attempt) {
+            if (activeSession !== session) return;
+            try {
+                const summary = calculateDelta(session.baseline, readSessionStats(session.readState));
+                if (showSummary(summary) && activeSession === session) activeSession = null;
+            } catch (error) {
+                if (attempt < 4) {
+                    setTimeout(function () { display(attempt + 1); }, 200);
+                    return;
                 }
-                if (Array.from(record.addedNodes || []).some(nodeContainsStopMessage)) {
-                    handleStopSignal();
-                    break;
-                }
+                console.error('Unable to calculate the completed session summary.', error);
             }
-            checkRunControlTransition();
-        });
-        stopObserver.observe(document.body, {
-            childList: true,
-            subtree: true,
-            characterData: true,
-            attributes: true,
-            attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'disabled']
-        });
-        if (!controlPoller) controlPoller = window.setInterval(checkRunControlTransition, 250);
-        checkRunControlTransition();
+        }
+        setTimeout(function () { display(0); }, 200);
     }
 
     window.NaoTradersSessionSummary = {
         show: showSummary,
         close: closeSummary,
-        calculateDelta: calculateDelta
+        calculateDelta: calculateDelta,
+        start: startSession,
+        finish: finishSession
     };
 
-    window.addEventListener('nao:bot-stopped', function (event) {
-        handleStopSignal(event.detail);
-    });
-    installStopAlertHook();
-    document.addEventListener('click', captureRunStart, true);
-    document.addEventListener('pointerdown', captureRunStart, true);
-    document.addEventListener('touchstart', captureRunStart, { capture: true, passive: true });
     document.addEventListener('keydown', function (event) {
         if (event.key === 'Escape') closeSummary();
     });
-
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', installStopObserver);
-    } else {
-        installStopObserver();
-    }
 
     const params = new URLSearchParams(window.location.search);
     if (params.get('sessionSummary') === '1') {

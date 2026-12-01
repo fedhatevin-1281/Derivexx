@@ -67,12 +67,11 @@ class FakeElement {
 }
 
 function loadSummary(options = {}) {
+    const timers = [];
     const document = {
         readyState: options.readyState || 'loading',
         activeElement: null,
         listeners: {},
-        statTiles: [],
-        mutationCallback: null,
         body: {
             children: [],
             appendChild(element) {
@@ -93,12 +92,8 @@ function loadSummary(options = {}) {
             if (!selector.startsWith('#')) return null;
             return this.body.children.find((element) => element.id === selector.slice(1)) || null;
         },
-        querySelectorAll(selector) {
-            if (selector === '.run-panel__tile') return this.statTiles;
-            return [];
-        }
+        querySelectorAll() { return []; }
     };
-    if (options.prepareDocument) options.prepareDocument(document);
     const window = {
         location: { search: '' },
         addEventListener() {}
@@ -107,36 +102,16 @@ function loadSummary(options = {}) {
         document,
         window,
         URLSearchParams,
-        MutationObserver: class {
-            constructor(callback) {
-                document.mutationCallback = callback;
-            }
-
-            observe() {}
-        },
         console,
-        setTimeout
+        setTimeout(callback) { timers.push(callback); }
     });
-    return { api: window.NaoTradersSessionSummary, document };
-}
-
-function makeStatTiles(document, values) {
-    return [
-        ['No. of runs', values.trades],
-        ['Contracts won', values.won],
-        ['Contracts lost', values.lost],
-        ['Total profit/loss', values.profit]
-    ].map(([label, value]) => {
-        const tile = new FakeElement(document);
-        const title = new FakeElement(document);
-        const content = new FakeElement(document);
-        title.textContent = label;
-        content.textContent = value;
-        tile.childrenBySelector.set('.run-panel__tile-title', title);
-        tile.childrenBySelector.set('.run-panel__tile-content', content);
-        tile.content = content;
-        return tile;
-    });
+    return {
+        api: window.NaoTradersSessionSummary,
+        document,
+        runTimers() {
+            while (timers.length) timers.shift()();
+        }
+    };
 }
 
 test('calculates session-only trade, outcome, and profit deltas', () => {
@@ -186,69 +161,58 @@ test('renders supplied session values and closes the compact summary', () => {
     assert.equal(document.body.children.length, 0);
 });
 
-test('shows the summary when the app returns from Stop controls to Run without a toast', async () => {
-    const { api, document } = loadSummary({
-        readyState: 'complete',
-        prepareDocument(doc) {
-            doc.statTiles = makeStatTiles(doc, {
-                trades: 12,
-                won: 8,
-                lost: 4,
-                profit: '50.00 USD'
-            });
-            const runButton = new FakeElement(doc);
-            runButton.id = 'db-animation__run-button';
-            runButton.textContent = 'Run';
-            doc.body.appendChild(runButton);
-        }
-    });
-    const initialRunButton = document.querySelector('#db-animation__run-button');
-    document.listeners.click[0]({ target: initialRunButton });
+test('shipped bot lifecycle captures hidden statistics and waits for engine stop', async () => {
+    const { api, document, runTimers } = loadSummary();
+    const bundle = fs.readFileSync(path.join(__dirname, '..', 'static', 'js', 'index.8211b674.js'), 'utf8');
+    const start = bundle.match(/window\.NaoTradersSessionSummary&&"function"==typeof window\.NaoTradersSessionSummary\.start&&window\.NaoTradersSessionSummary\.start\(\(\)=>\(\{statistics:this\.root_store\.transactions\.statistics,currency:this\.core\.client\.currency\}\)\)/);
+    const stop = bundle.match(/async stopBot\(\)\{(.*?)\}async terminateBot\(\)/s);
+    assert.ok(start);
+    assert.ok(stop);
 
-    const pauseButton = new FakeElement(document);
-    pauseButton.id = 'db-animation__pause-button';
-    const stopButton = new FakeElement(document);
-    stopButton.id = 'db-animation__stop-button';
-    document.body.children = [pauseButton, stopButton];
-    document.mutationCallback([{
-        type: 'childList',
-        addedNodes: [pauseButton, stopButton],
-        removedNodes: [initialRunButton]
-    }]);
-
-    const endValues = {
-        trades: '18',
-        won: '12',
-        lost: '6',
-        profit: '83.32 USD'
+    const stats = { number_of_runs: 12, won_contracts: 8, lost_contracts: 4, total_profit: 50 };
+    const panel = {
+        root_store: { transactions: { statistics: stats } },
+        core: { client: { currency: 'USD' } }
     };
-    document.statTiles.forEach((tile) => {
-        const title = tile.querySelector('.run-panel__tile-title').textContent;
-        const value = {
-            'No. of runs': endValues.trades,
-            'Contracts won': endValues.won,
-            'Contracts lost': endValues.lost,
-            'Total profit/loss': endValues.profit
-        }[title];
-        tile.content.textContent = value;
-    });
+    const window = { NaoTradersSessionSummary: api };
+    vm.runInNewContext(`(function(){${start[0]}})`, { window }).call(panel);
 
-    const finalRunButton = new FakeElement(document);
-    finalRunButton.id = 'db-animation__run-button';
-    finalRunButton.textContent = 'Run';
-    document.body.children = [finalRunButton];
-    document.mutationCallback([{
-        type: 'childList',
-        addedNodes: [finalRunButton],
-        removedNodes: [pauseButton, stopButton]
-    }]);
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    Object.assign(stats, { number_of_runs: 18, won_contracts: 12, lost_contracts: 6, total_profit: 83.32 });
+    let finishEngineStop;
+    const engine = {
+        interpreter: { stop: () => new Promise((resolve) => { finishEngineStop = resolve; }) },
+        symbol: 'test'
+    };
+    const stopped = vm.runInNewContext(`(async function(){${stop[1]}})`, {
+        window,
+        c: { R: { is_stopping: false, setIsRunning() {} } },
+        eF: () => ({ bot: { tradeEngine: { async watchTicks() {} } } }),
+        eX: { iH() {} }
+    }).call(engine);
+    runTimers();
+    assert.equal(document.body.children.length, 0);
 
-    const overlay = document.body.children.find((element) => element.className === 'session-summary-overlay');
+    finishEngineStop();
+    await stopped;
+    runTimers();
+    const overlay = document.body.children[0];
     assert.ok(overlay);
     assert.equal(overlay.querySelector('.session-summary-profit').textContent, '+33.32 USD');
-    assert.deepEqual(
-        overlay.querySelectorAll('.session-summary-stat-value').map((item) => item.textContent),
-        ['6', '4', '2', '67%']
-    );
+    assert.deepEqual(overlay.querySelectorAll('.session-summary-stat-value').map((item) => item.textContent),
+        ['6', '4', '2', '67%']);
+});
+
+test('a later session is not overwritten by an earlier scheduled summary', () => {
+    const { api, document, runTimers } = loadSummary();
+    const stats = { number_of_runs: 0, won_contracts: 0, lost_contracts: 0, total_profit: 0 };
+    const readState = () => ({ statistics: stats, currency: 'USD' });
+    api.start(readState);
+    api.finish();
+    api.start(readState);
+    runTimers();
+    assert.equal(document.body.children.length, 0);
+    api.finish();
+    api.finish();
+    runTimers();
+    assert.equal(document.body.children.length, 1);
 });

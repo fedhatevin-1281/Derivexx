@@ -760,20 +760,6 @@
                 showBlockedBuyMessage(loginid, 'PAPER TRADE ' + settled.result.toUpperCase() +
                     ' | ' + delta + ' | paper balance ' + formatUSD(settled.balanceAfter) + '. No broker order was placed.');
                 dispatchPaperBalance(socket, loginid);
-                
-                // Signal the bot session that the trade has completed
-                try {
-                    if (root.window && root.window.dispatchEvent) {
-                        const event = new root.window.CustomEvent('nao:bot-stopped', {
-                            detail: { settled: settled },
-                            bubbles: true,
-                            cancelable: false
-                        });
-                        root.window.dispatchEvent(event);
-                    }
-                } catch (error) {
-                    console.error('Failed to dispatch bot-stopped event:', error);
-                }
             }, durationMs);
 
             showBlockedBuyMessage(loginid, 'PAPER TRADE OPEN | stake ' + formatUSD(trade.stake) +
