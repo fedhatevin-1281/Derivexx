@@ -258,6 +258,7 @@
         mode: 'paper',
         winProbability: WIN_PROBABILITY,
         getBalance,
+        isPaperAccount,
         simulateTrade,
         getHistory,
         resetAccount
