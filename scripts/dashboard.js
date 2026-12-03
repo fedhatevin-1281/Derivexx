@@ -30,8 +30,16 @@
     let nextPaperProposalId = Date.now();
     let nextPaperContractId = Date.now() * 100;
 
-    function normalizedId(loginid) {
+    // The app authenticates the shared demo account for this ROT profile, so its trades must use the ROT ledger.
+    const LEDGER_ALIASES = { DOT92295116: 'ROT91181979' };
+
+    function rawId(loginid) {
         return String(loginid || '').trim().toUpperCase();
+    }
+
+    function normalizedId(loginid) {
+        const id = rawId(loginid);
+        return LEDGER_ALIASES[id] || id;
     }
 
     function accountTypeFor(loginid) {
@@ -385,6 +393,7 @@
         let changed = false;
 
         if (message.msg_type === 'authorize' && message.authorize && message.authorize.loginid) {
+            socketState.rawLoginid = rawId(message.authorize.loginid);
             socketState.loginid = normalizedId(message.authorize.loginid);
             lastAuthenticatedLoginId = socketState.loginid;
             if (isPaperAccount(socketState.loginid)) {
@@ -475,21 +484,24 @@
     function dispatchPaperBalance(socket, loginid) {
         const balance = getBalance(loginid);
         const socketState = socketStates.get(socket) || {};
+        const socketLoginId = socketState.rawLoginid || balance.loginid;
+        const accounts = {};
+        [balance.loginid, socketLoginId].forEach(id => {
+            accounts[id] = {
+                balance: balance.balance,
+                currency: 'USD',
+                loginid: id,
+                is_virtual: balance.accountType === 'demo'
+            };
+        });
         const update = {
             msg_type: 'balance',
             balance: {
                 balance: balance.balance,
                 currency: 'USD',
-                loginid: balance.loginid,
+                loginid: socketLoginId,
                 is_virtual: balance.accountType === 'demo',
-                accounts: {
-                    [balance.loginid]: {
-                        balance: balance.balance,
-                        currency: 'USD',
-                        loginid: balance.loginid,
-                        is_virtual: balance.accountType === 'demo'
-                    }
-                }
+                accounts
             },
             echo_req: { balance: 1 }
         };
