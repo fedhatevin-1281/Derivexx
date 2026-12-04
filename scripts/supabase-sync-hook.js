@@ -71,7 +71,11 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
                     const sbAccount = await dataAccess.getAccount(loginid);
                     
                     // Update balance if different
-                    if (sbAccount.account.balance_cents !== account.balanceCents) {
+                    // An untouched default ledger (no trades, never updated) must not overwrite saved data
+                    const untouchedDefault = !account.updatedAt && (!Array.isArray(account.trades) || account.trades.length === 0);
+                    if (untouchedDefault && sbAccount.account.balance_cents !== account.balanceCents) {
+                        console.warn('[SupabaseSync] Skipping default balance push for', loginid);
+                    } else if (sbAccount.account.balance_cents !== account.balanceCents) {
                         await dataAccess.updateBalance(loginid, account.balanceCents);
                         console.log('[SupabaseSync] Updated balance for', loginid);
                     }

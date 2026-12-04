@@ -77,6 +77,14 @@
         root.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     }
 
+    // Each tab keeps its own copy of the ledger and saves all of it, so a stale tab could
+    // overwrite newer trades made in another tab. Reload whenever another tab changes it.
+    if (typeof root.addEventListener === 'function') {
+        root.addEventListener('storage', event => {
+            if (event && event.key === STORAGE_KEY) state = readState();
+        });
+    }
+
     function getAccount(loginid) {
         const id = normalizedId(loginid);
         const type = accountTypeFor(id);

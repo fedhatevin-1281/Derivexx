@@ -10,6 +10,7 @@ function loadPage({ localState, remote, failReads = false }) {
     const store = new Map(Object.entries({ active_loginid: 'ROT91181979' }));
     if (localState) store.set('nao_paper_trading_v1', JSON.stringify(localState));
     const calls = { upsert: [], insertTrade: [], history: [] };
+    const listeners = {};
     const quiet = { log() {}, warn() {}, error() {} };
 
     const context = {
@@ -26,7 +27,7 @@ function loadPage({ localState, remote, failReads = false }) {
             setItem: (key, value) => store.set(key, String(value)),
             removeItem: key => store.delete(key)
         },
-        addEventListener() {},
+        addEventListener: (type, handler) => { (listeners[type] = listeners[type] || []).push(handler); },
         NaoSupabaseClient: {
             queryAccounts: async filter => {
                 if (failReads) throw new Error('network down');
@@ -47,7 +48,7 @@ function loadPage({ localState, remote, failReads = false }) {
     ['dashboard.js', 'supabase-data-access.js', 'supabase-sync-hook.js'].forEach(name => {
         vm.runInContext(read(name), context);
     });
-    return { window: context, store, calls };
+    return { window: context, store, calls, listeners };
 }
 
 const remote = () => ({
@@ -104,4 +105,14 @@ test('the old shared DOT demo row is not merged over the ROT ledger', async () =
     const { window } = loadPage({ remote: data });
     await window.NaoPaperRestoreReady;
     assert.equal(window.NaoPaperTrading.getBalance('ROT91181979').balance, 612.34);
+});
+
+test('a tab reloads the ledger when another tab saves newer trades', async () => {
+    const { window, store, listeners } = loadPage({ remote: remote() });
+    await window.NaoPaperRestoreReady;
+    const newer = JSON.parse(store.get('nao_paper_trading_v1'));
+    newer.accounts.ROT91181979.balanceCents = 90000;
+    store.set('nao_paper_trading_v1', JSON.stringify(newer));
+    listeners.storage.forEach(handler => handler({ key: 'nao_paper_trading_v1' }));
+    assert.equal(window.NaoPaperTrading.getBalance('ROT91181979').balance, 900);
 });
