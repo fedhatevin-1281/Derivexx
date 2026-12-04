@@ -120,6 +120,9 @@
                 if (filter.loginid) {
                     query = query.eq('loginid', String(filter.loginid).trim().toUpperCase());
                 }
+                if (filter.tradeId) {
+                    query = query.eq('trade_id', String(filter.tradeId));
+                }
                 if (filter.status) {
                     query = query.eq('status', filter.status);
                 }

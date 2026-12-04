@@ -29,9 +29,12 @@
     ]);
     const DEMO_PREFIXES = ['VR', 'DEM', 'DOT'];
     const STARTING_BALANCE_CENTS = { real: 50000, demo: 1000000 };
+    // Matches dashboard.js: the shared demo account trades on the ROT ledger.
+    const LEDGER_ALIASES = { DOT92295116: 'ROT91181979' };
 
     function normalizedId(loginid) {
-        return String(loginid || '').trim().toUpperCase();
+        const id = String(loginid || '').trim().toUpperCase();
+        return LEDGER_ALIASES[id] || id;
     }
 
     function accountTypeFor(loginid) {
@@ -75,21 +78,6 @@
             }
 
             const account = accounts[0];
-
-            // Validate account state (Fix #1 from previous issue)
-            if (!account.trades || (account.trades && account.trades.length === 0)) {
-                if (account.balance_cents !== STARTING_BALANCE_CENTS[type]) {
-                    // Reset balance if no trades and balance is incorrect
-                    const updated = await sbClient.upsertAccount({
-                        ...account,
-                        balance_cents: STARTING_BALANCE_CENTS[type],
-                        currency: 'USD'
-                    });
-                    console.log('[DataAccess] Account balance reset for:', id);
-                    return { id: updated.id, account: updated };
-                }
-            }
-
             return { id: account.id, account: account };
         } catch (error) {
             console.error('[DataAccess] getAccount failed:', error.message);
@@ -130,9 +118,9 @@
                 limit: 100
             });
 
-            // Sort by created_at descending
-            trades = trades.sort((a, b) => 
-                new Date(b.created_at) - new Date(a.created_at)
+            // Oldest first, matching the order the dashboard ledger appends trades
+            trades = trades.sort((a, b) =>
+                new Date(a.created_at) - new Date(b.created_at)
             );
 
             // Map to expected format
@@ -145,6 +133,7 @@
                 payout: Number(trade.payout),
                 netProfit: Number(trade.net_profit),
                 balanceBefore: Number(trade.balance_before),
+                balanceBeforeCents: Math.round(Number(trade.balance_before) * 100),
                 balanceAfter: Number(trade.balance_after),
                 currency: 'USD',
                 simulated: true,
@@ -191,12 +180,14 @@
                 stake: parseFloat(tradeData.stake),
                 payout: parseFloat(tradeData.payout),
                 net_profit: parseFloat(tradeData.netProfit),
-                balance_before: parseFloat(tradeData.balanceBefore),
+                balance_before: Number(tradeData.balanceBefore) || 0,
                 balance_after: parseFloat(tradeData.balanceAfter),
                 model_result: tradeData.modelResult || null,
                 potential_payout_cents: tradeData.potentialPayoutCents || null,
-                settlement_at: tradeData.settlementAt || null
+                settlement_at: tradeData.settlementAt || null,
+                settled_at: tradeData.settledAt || null
             };
+            if (tradeData.timestamp) tradeRecord.created_at = tradeData.timestamp;
 
             const created = await sbClient.insertTrade(tradeRecord);
             console.log('[DataAccess] Trade created:', tradeData.id);
@@ -269,18 +260,8 @@
         try {
             const sbClient = getSupabaseClient();
             const allAccounts = await sbClient.queryAccounts();
-            
-            // Filter to only configured paper accounts
-            const configured = new Set([
-                ...PAPER_REAL_ACCOUNT_IDS,
-                ...DEMO_PREFIXES.flatMap(prefix => 
-                    ['1', '2', '3', '4', '5'].map(n => prefix + n)
-                )
-            ]);
-            
-            return allAccounts.filter(acc => 
-                configured.has(normalizedId(acc.loginid))
-            );
+
+            return allAccounts.filter(acc => accountTypeFor(acc.loginid) !== null);
         } catch (error) {
             console.error('[DataAccess] queryAccounts failed:', error.message);
             return [];

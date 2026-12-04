@@ -26,6 +26,7 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
     let syncTimer = null;
     let pendingSync = false;
     let isInitialized = false;
+    const restoredIds = new Set();
 
     /**
      * Get Supabase data access layer
@@ -49,6 +50,9 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
             const dataAccess = getDataAccess();
             if (!dataAccess) return;
 
+            // Never push an account before its saved data has been loaded
+            await restoreKnownAccounts();
+
             // Get current state from localStorage
             const storageKey = 'nao_paper_trading_v1';
             const savedState = localStorage.getItem(storageKey);
@@ -61,6 +65,7 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
 
             // Sync each account and its trades
             for (const [loginid, account] of Object.entries(state.accounts)) {
+                if (!restoredIds.has(loginid)) continue;
                 try {
                     // Ensure account exists in Supabase
                     const sbAccount = await dataAccess.getAccount(loginid);
@@ -89,12 +94,15 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
                                         stake: parseFloat(trade.stake) || 0,
                                         payout: parseFloat(trade.payout) || 0,
                                         netProfit: parseFloat(trade.netProfit) || 0,
-                                        balanceBefore: parseFloat(trade.balanceBeforeCents || 0) / 100,
+                                        balanceBefore: trade.status === 'open'
+                                            ? Number(trade.balanceBeforeCents || 0) / 100
+                                            : Number((parseFloat(trade.balanceAfter) - parseFloat(trade.netProfit)).toFixed(2)) || 0,
                                         balanceAfter: parseFloat(trade.balanceAfter) || 0,
                                         modelResult: trade.modelResult || null,
                                         potentialPayoutCents: trade.potentialPayoutCents || null,
                                         settlementAt: trade.settlementAt || null,
-                                        settledAt: trade.settledAt || null
+                                        settledAt: trade.settledAt || null,
+                                        timestamp: trade.timestamp || null
                                     };
                                     
                                     await dataAccess.createTrade(tradeForSupabase);
@@ -168,68 +176,106 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
     }
 
     /**
-     * Load latest data from Supabase on page load
-     * This ensures fresh data from database instead of stale localStorage
+     * Load one account (balance and trades) from Supabase into the dashboard ledger.
+     * Throws on any failure so a failed fetch is never mistaken for "no saved data".
      */
-    async function initializeFromSupabase() {
-        try {
-            if (!SUPABASE_SYNC_ENABLED) return;
-
-            const dataAccess = getDataAccess();
-            if (!dataAccess) {
-                console.log('[SupabaseSync] Data access not ready, skipping init');
-                return;
-            }
-
-            console.log('[SupabaseSync] Initializing from Supabase...');
-
-            // Check if we have localStorage data
-            const existing = root.localStorage.getItem(STORAGE_KEY);
-            const existingState = existing ? JSON.parse(existing) : null;
-
-            // Try to load from Supabase
-            const sbAccounts = await dataAccess.queryAccounts();
-            if (sbAccounts && sbAccounts.length > 0) {
-                // Build new state from Supabase
-                let newState = { accounts: {} };
-
-                for (const sbAccount of sbAccounts) {
-                    // Fetch trades for this account
-                    const trades = await dataAccess.getHistory(sbAccount.loginid);
-                    
-                    newState.accounts[sbAccount.loginid] = {
-                        type: sbAccount.type,
-                        currency: sbAccount.currency || 'USD',
-                        balanceCents: sbAccount.balance_cents,
-                        trades: trades.map(t => ({
-                            id: t.id,
-                            loginid: t.loginid,
-                            result: t.result,
-                            status: t.status,
-                            stake: t.stake,
-                            payout: t.payout,
-                            netProfit: t.netProfit,
-                            balanceBefore: t.balanceBefore,
-                            balanceAfter: t.balanceAfter,
-                            modelResult: t.modelResult,
-                            potentialPayoutCents: t.potentialPayoutCents,
-                            settlementAt: t.settlementAt,
-                            settledAt: t.settledAt,
-                            timestamp: t.timestamp,
-                            currency: 'USD',
-                            simulated: true
-                        }))
-                    };
-                }
-
-                // Update localStorage with fresh data from Supabase
-                root.localStorage.setItem(STORAGE_KEY, JSON.stringify(newState));
-                console.log('[SupabaseSync] Loaded', Object.keys(newState.accounts).length, 'accounts from Supabase');
-            }
-        } catch (error) {
-            console.warn('[SupabaseSync] Failed to initialize from Supabase:', error.message);
-            // Continue with existing localStorage data as fallback
+    async function restoreAccount(loginid) {
+        const dataAccess = getDataAccess();
+        const paper = root.NaoPaperTrading;
+        const client = root.NaoSupabaseClient;
+        if (!dataAccess || !paper || !paper.mergeRemoteAccounts || !client) {
+            throw new Error('Paper ledger or Supabase not ready');
         }
+
+        const rows = await client.queryAccounts({ loginid });
+        if (rows.length > 0) {
+            const row = rows[0];
+            const trades = await dataAccess.getHistory(loginid);
+            paper.mergeRemoteAccounts([{
+                loginid: row.loginid,
+                balanceCents: row.balance_cents,
+                updatedAt: Date.parse(row.updated_at) || 0,
+                trades: trades.map(t => ({
+                    id: t.id,
+                    loginid: t.loginid,
+                    result: t.result,
+                    status: t.status,
+                    stake: t.stake,
+                    payout: t.payout,
+                    netProfit: t.netProfit,
+                    balanceBefore: t.balanceBefore,
+                    balanceBeforeCents: t.balanceBeforeCents,
+                    balanceAfter: t.balanceAfter,
+                    modelResult: t.modelResult,
+                    potentialPayoutCents: t.potentialPayoutCents,
+                    settlementAt: t.settlementAt === null || t.settlementAt === undefined ? t.settlementAt : Number(t.settlementAt),
+                    settledAt: t.settledAt,
+                    timestamp: t.timestamp,
+                    currency: 'USD',
+                    simulated: true
+                }))
+            }]);
+        }
+        restoredIds.add(loginid);
+    }
+
+    /**
+     * Paper accounts the page may use: saved locally or currently selected
+     */
+    function knownAccountIds() {
+        const dataAccess = getDataAccess();
+        const ids = new Set();
+        const add = value => {
+            const id = dataAccess.normalizedId(value);
+            if (id && dataAccess.accountTypeFor(id)) ids.add(id);
+        };
+        try {
+            const saved = JSON.parse(root.localStorage.getItem(STORAGE_KEY) || '{}');
+            Object.keys((saved && saved.accounts) || {}).forEach(add);
+        } catch (error) {
+            // An unreadable local ledger is handled by dashboard.js
+        }
+        ['active_loginid', 'show_as_rot', 'show_as_cr', 'cr_loginid'].forEach(key => {
+            try {
+                add(root.localStorage.getItem(key));
+            } catch (error) {
+                // Storage may be unavailable
+            }
+        });
+        return ids;
+    }
+
+    /**
+     * Restore every known account that has not been loaded yet.
+     * Failures are retried on the next call (auto-sync runs every 30 seconds).
+     */
+    async function restoreKnownAccounts() {
+        if (!SUPABASE_SYNC_ENABLED || !getDataAccess()) return;
+        let restoredAny = false;
+        for (const id of knownAccountIds()) {
+            if (restoredIds.has(id)) continue;
+            try {
+                await restoreAccount(id);
+                restoredAny = true;
+            } catch (error) {
+                console.warn('[SupabaseSync] Could not restore', id, error.message);
+            }
+        }
+        if (restoredAny && root.NaoPaperTrading && root.NaoPaperTrading.refreshPaperBalances) {
+            root.NaoPaperTrading.refreshPaperBalances();
+        }
+    }
+
+    /**
+     * Load saved balances from Supabase on page load, before trading starts
+     */
+    function initializeFromSupabase() {
+        console.log('[SupabaseSync] Restoring saved paper accounts...');
+        const ready = restoreKnownAccounts().catch(error => {
+            console.warn('[SupabaseSync] Failed to initialize from Supabase:', error.message);
+        });
+        root.NaoPaperRestoreReady = ready;
+        return ready;
     }
 
     /**
@@ -247,6 +293,24 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
         console.log('[SupabaseSync] Auto-sync started (interval:', AUTO_SYNC_INTERVAL_MS, 'ms)');
     }
 
+    let startupRestore = null;
+
+    /**
+     * Start loading saved accounts as soon as this script runs, not after the page finishes loading
+     */
+    function startRestore() {
+        if (!startupRestore) startupRestore = initializeFromSupabase();
+        return startupRestore;
+    }
+
+    // dashboard.js calls this when it first creates a default ledger for an account
+    root.NaoPaperAccountCreated = function () {
+        if (!SUPABASE_SYNC_ENABLED) return;
+        root.NaoPaperRestoreReady = restoreKnownAccounts().catch(error => {
+            console.warn('[SupabaseSync] Restore failed:', error.message);
+        });
+    };
+
     /**
      * Initialize Supabase sync
      */
@@ -260,7 +324,7 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
             setupStorageInterception();
 
             // Load latest from Supabase on startup
-            await initializeFromSupabase();
+            await startRestore();
 
             // Start periodic sync
             startAutoSync();
@@ -279,7 +343,15 @@ console.log('[SupabaseSync] File loaded - executing IIFE');
         isEnabled: SUPABASE_SYNC_ENABLED
     });
 
+    // Best-effort final push when the tab is closed or hidden
+    if (SUPABASE_SYNC_ENABLED && typeof root.addEventListener === 'function') {
+        root.addEventListener('pagehide', () => {
+            syncAllTradesToSupabase().catch(() => {});
+        });
+    }
+
     // Auto-initialize when document is ready
+    if (SUPABASE_SYNC_ENABLED) startRestore();
     if (root.document) {
         // Always log that this module is running
         console.log('[SupabaseSync] Module loaded, waiting for DOMContentLoaded');

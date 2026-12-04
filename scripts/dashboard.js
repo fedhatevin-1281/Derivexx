@@ -22,6 +22,7 @@
     const PAYOUT_MULTIPLIER = 2;
     const HISTORY_LIMIT = 100;
     const socketStates = new WeakMap();
+    const activeSockets = new Set();
     const messageListenerWrappers = new WeakMap();
     const proposals = new Map();
     const paperContracts = new Map();
@@ -92,13 +93,10 @@
             state.accounts = state.accounts && typeof state.accounts === 'object' ? state.accounts : {};
             state.accounts[id] = account;
             saveState();
+            // Lets the database sync load saved data for an account first seen after page load
+            if (typeof root.NaoPaperAccountCreated === 'function') root.NaoPaperAccountCreated(id);
         }
         if (!Array.isArray(account.trades)) account.trades = [];
-        if (account.trades.length === 0 && account.balanceCents !== STARTING_BALANCE_CENTS[type]) {
-            account.balanceCents = STARTING_BALANCE_CENTS[type];
-            account.currency = 'USD';
-            saveState();
-        }
         return { id, account };
     }
 
@@ -145,6 +143,7 @@
         const beforeSettlement = account.balanceCents;
         const payoutCents = trade.modelResult === 'win' ? trade.potentialPayoutCents : 0;
         account.balanceCents += payoutCents;
+        account.updatedAt = Date.now();
         trade.status = 'closed';
         trade.result = trade.modelResult;
         trade.payout = dollars(payoutCents);
@@ -182,6 +181,7 @@
         const now = Date.now();
         const beforeCents = account.balanceCents;
         account.balanceCents -= stakeCents;
+        account.updatedAt = now;
         const trade = {
             id: 'paper-' + now.toString(36) + '-' + root.Math.random().toString(36).slice(2, 8),
             loginid: id,
@@ -219,6 +219,7 @@
         const won = root.Math.random() < WIN_PROBABILITY;
         const beforeCents = account.balanceCents;
         account.balanceCents = beforeCents - stakeCents + (won ? payoutCents : 0);
+        account.updatedAt = Date.now();
         const trade = {
             id: 'paper-' + Date.now().toString(36) + '-' + root.Math.random().toString(36).slice(2, 8),
             loginid: id,
@@ -256,10 +257,68 @@
             type,
             currency: 'USD',
             balanceCents: STARTING_BALANCE_CENTS[type],
-            trades: []
+            trades: [],
+            updatedAt: Date.now()
         };
         saveState();
         return getBalance(id);
+    }
+
+    // Ledgers saved before update times existed fall back to their newest trade time.
+    function localUpdatedAt(account) {
+        if (!account) return 0;
+        if (Number(account.updatedAt)) return Number(account.updatedAt);
+        return (Array.isArray(account.trades) ? account.trades : []).reduce((latest, trade) => {
+            const time = Date.parse(trade && (trade.settledAt || trade.timestamp)) || 0;
+            return Math.max(latest, time);
+        }, 0);
+    }
+
+    // Merges accounts loaded from the database into the in-memory ledger.
+    // The side with the newer update time wins; trades only present locally are kept.
+    function mergeRemoteAccounts(remoteAccounts) {
+        const changed = [];
+        if (!Array.isArray(remoteAccounts)) return changed;
+        state.accounts = state.accounts && typeof state.accounts === 'object' ? state.accounts : {};
+        remoteAccounts.forEach(remote => {
+            if (!remote || typeof remote !== 'object') return;
+            const id = normalizedId(remote.loginid);
+            const type = accountTypeFor(id);
+            if (!type || rawId(remote.loginid) !== id || !Number.isSafeInteger(remote.balanceCents)) return;
+
+            const local = state.accounts[id];
+            const remoteUpdatedAt = Number(remote.updatedAt) || 0;
+            if (local && local.type === type && localUpdatedAt(local) > remoteUpdatedAt) return;
+
+            const remoteTrades = Array.isArray(remote.trades) ? remote.trades : [];
+            const known = new Set(remoteTrades.map(trade => trade.id));
+            const localOnly = local && Array.isArray(local.trades)
+                ? local.trades.filter(trade => !known.has(trade.id))
+                : [];
+            state.accounts[id] = {
+                type,
+                currency: 'USD',
+                balanceCents: remote.balanceCents,
+                trades: remoteTrades.concat(localOnly).slice(-HISTORY_LIMIT),
+                updatedAt: remoteUpdatedAt
+            };
+            changed.push(id);
+        });
+        if (changed.length) saveState();
+        return changed;
+    }
+
+    // Pushes the current ledger balance to every paper socket the app has open.
+    function refreshPaperBalances() {
+        activeSockets.forEach(socket => {
+            const socketState = socketStates.get(socket);
+            if (socket.readyState > 1 || !socketState || !isPaperAccount(socketState.loginid)) {
+                activeSockets.delete(socket);
+                return;
+            }
+            dispatchPaperBalance(socket, socketState.loginid);
+        });
+        renderAccountNotice();
     }
 
     root.NaoPaperTrading = Object.freeze({
@@ -267,6 +326,8 @@
         winProbability: WIN_PROBABILITY,
         getBalance,
         isPaperAccount,
+        mergeRemoteAccounts,
+        refreshPaperBalances,
         simulateTrade,
         getHistory,
         resetAccount
@@ -397,6 +458,7 @@
             socketState.loginid = normalizedId(message.authorize.loginid);
             lastAuthenticatedLoginId = socketState.loginid;
             if (isPaperAccount(socketState.loginid)) {
+                activeSockets.add(socket);
                 message.authorize.balance = getBalance(socketState.loginid).balance;
                 if (Array.isArray(message.authorize.account_list)) {
                     message.authorize.account_list.forEach(account => {
@@ -788,6 +850,13 @@
         const quote = quoteForBuy(request, loginid) || directPaperQuote(request, loginid);
         if (!quote) {
             failPaperBuy({ socket, request, loginid }, 'The bot request did not include a valid stake amount.');
+            return;
+        }
+        const ready = root.NaoPaperRestoreReady;
+        if (ready && typeof ready.then === 'function') {
+            // Let the saved balance load first, but never block a paper trade for long.
+            const timeout = new Promise(resolve => root.setTimeout(resolve, 3000));
+            Promise.race([ready.catch(() => {}), timeout]).then(() => completePaperBuy(socket, request, loginid, quote));
             return;
         }
         completePaperBuy(socket, request, loginid, quote);
