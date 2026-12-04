@@ -47,3 +47,8 @@ test('without the paper layer the demo-based ROT balance is unchanged', () => {
     });
     assert.equal(accounts.ROT91181979.balance, 2000);
 });
+
+test('the bundle no longer ties ROT91181979 to the DOT demo account', () => {
+    assert.ok(!bundle.includes('demoAccountId:\"DOT92295116\"'));
+    assert.ok(bundle.includes('s=[],o=\"ROT91181979\";'));
+});

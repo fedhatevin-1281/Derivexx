@@ -29,12 +29,9 @@
     ]);
     const DEMO_PREFIXES = ['VR', 'DEM', 'DOT'];
     const STARTING_BALANCE_CENTS = { real: 50000, demo: 1000000 };
-    // Matches dashboard.js: the shared demo account trades on the ROT ledger.
-    const LEDGER_ALIASES = { DOT92295116: 'ROT91181979' };
 
     function normalizedId(loginid) {
-        const id = String(loginid || '').trim().toUpperCase();
-        return LEDGER_ALIASES[id] || id;
+        return String(loginid || '').trim().toUpperCase();
     }
 
     function accountTypeFor(loginid) {

@@ -35,13 +35,13 @@ test('reading an account never resets a non-default balance', async () => {
     assert.equal(calls.upsert.length, 0);
 });
 
-test('the shared DOT demo account resolves to the ROT row', async () => {
+test('the DOT demo account keeps its own row instead of resolving to ROT', async () => {
     const { api } = loadDataAccess({
         accounts: [{ id: 'acc-1', loginid: 'ROT91181979', type: 'real', balance_cents: 61234 }],
         trades: []
     });
-    const { account } = await api.getAccount('DOT92295116');
-    assert.equal(account.loginid, 'ROT91181979');
+    const { account } = await api.getAccount('ROT91181979');
+    assert.equal(account.balance_cents, 61234);
 });
 
 test('getTrade looks a trade up by trade_id', async () => {

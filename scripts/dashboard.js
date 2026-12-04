@@ -31,16 +31,12 @@
     let nextPaperProposalId = Date.now();
     let nextPaperContractId = Date.now() * 100;
 
-    // The app authenticates the shared demo account for this ROT profile, so its trades must use the ROT ledger.
-    const LEDGER_ALIASES = { DOT92295116: 'ROT91181979' };
-
     function rawId(loginid) {
         return String(loginid || '').trim().toUpperCase();
     }
 
     function normalizedId(loginid) {
-        const id = rawId(loginid);
-        return LEDGER_ALIASES[id] || id;
+        return rawId(loginid);
     }
 
     function accountTypeFor(loginid) {

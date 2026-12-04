@@ -25,15 +25,14 @@ function loadDashboard() {
     return window.NaoPaperTrading;
 }
 
-test('the shared DOT demo account uses the ROT paper ledger', () => {
+test('ROT91181979 has its own $500 ledger separate from the DOT demo account', () => {
     const paper = loadDashboard();
     assert.equal(paper.getBalance('ROT91181979').balance, 500);
-    assert.equal(paper.getBalance('DOT92295116').balance, 500);
+    assert.equal(paper.getBalance('DOT92295116').balance, 10000);
 
-    paper.simulateTrade({ loginid: 'DOT92295116', stake: 10, payout: 20 });
-    const rot = paper.getBalance('ROT91181979').balance;
-    assert.notEqual(rot, 500);
-    assert.equal(paper.getBalance('DOT92295116').balance, rot);
+    paper.simulateTrade({ loginid: 'ROT91181979', stake: 10, payout: 20 });
+    assert.notEqual(paper.getBalance('ROT91181979').balance, 500);
+    assert.equal(paper.getBalance('DOT92295116').balance, 10000);
 });
 
 test('other demo accounts keep their own $10,000 ledger', () => {
