@@ -2,5 +2,9 @@
   {
     "name": "Magic Recovery",
     "file": "magic_recovery_bot.xml"
+  },
+  {
+    "name": "dollarprinter original",
+    "file": "dollarprinter_original.xml"
   }
 ]
