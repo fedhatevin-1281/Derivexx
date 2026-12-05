@@ -352,7 +352,7 @@
             <div class="bt-shield__divider"></div>
             <p class="bt-shield__footer">Follow Nao Traders</p>
             <div class="bt-shield__socials">
-                <a class="bt-shield__social" href="https://www.whatsapp.com/channel/0029VbB01TzEQIamznz9Jc1a" target="_blank" rel="noopener noreferrer">
+                <a class="bt-shield__social" href="https://chat.whatsapp.com/Is7Af7VDIXfCyndAFxJQil" target="_blank" rel="noopener noreferrer">
                     <span class="bt-shield__social-icon">💬</span>
                     <span>WhatsApp</span>
                 </a>
