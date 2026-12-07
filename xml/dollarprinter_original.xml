@@ -7,6 +7,10 @@
     <variable id="pred">Prediction</variable>
     <variable id="trade_type">Contract Type</variable>
     <variable id="mult">Recovery Multiplier</variable>
+    <variable id="under_prediction">Under Prediction</variable>
+    <variable id="over_prediction">Over Prediction</variable>
+    <variable id="low_digit_streak">Consecutive Low Digits</variable>
+    <variable id="pause_ticks">Pause Ticks Remaining</variable>
   </variables>
   <!-- BLOCK 1: TRADE DEFINITION -->
   <block type="trade_definition" id="trade_def_root" deletable="false" x="0" y="0">
@@ -84,21 +88,61 @@
                           </block>
                         </value>
                         <next>
-                          <block type="variables_set" id="set_pred">
-                            <field name="VAR" id="pred">Prediction</field>
+                          <block type="variables_set" id="set_under_prediction">
+                            <field name="VAR" id="under_prediction">Under Prediction</field>
                             <value name="VALUE">
-                              <block type="math_number" id="num_pred">
-                                <field name="NUM">7</field>
+                              <block type="math_number" id="under_prediction_default">
+                                <field name="NUM">6</field>
                               </block>
                             </value>
                             <next>
-                              <block type="variables_set" id="set_type">
-                                <field name="VAR" id="trade_type">Contract Type</field>
+                              <block type="variables_set" id="set_over_prediction">
+                                <field name="VAR" id="over_prediction">Over Prediction</field>
                                 <value name="VALUE">
-                                  <block type="text" id="text_type">
-                                    <field name="TEXT">DIGITUNDER</field>
+                                  <block type="math_number" id="over_prediction_default">
+                                    <field name="NUM">3</field>
                                   </block>
                                 </value>
+                                <next>
+                                  <block type="variables_set" id="set_pred">
+                                    <field name="VAR" id="pred">Prediction</field>
+                                    <value name="VALUE">
+                                      <block type="variables_get" id="get_initial_under_prediction">
+                                        <field name="VAR" id="under_prediction">Under Prediction</field>
+                                      </block>
+                                    </value>
+                                    <next>
+                                      <block type="variables_set" id="set_type">
+                                        <field name="VAR" id="trade_type">Contract Type</field>
+                                        <value name="VALUE">
+                                          <block type="text" id="text_type">
+                                            <field name="TEXT">DIGITUNDER</field>
+                                          </block>
+                                        </value>
+                                        <next>
+                                          <block type="variables_set" id="initialize_streak">
+                                            <field name="VAR" id="low_digit_streak">Consecutive Low Digits</field>
+                                            <value name="VALUE">
+                                              <block type="math_number" id="initial_streak">
+                                                <field name="NUM">0</field>
+                                              </block>
+                                            </value>
+                                            <next>
+                                              <block type="variables_set" id="initialize_pause">
+                                                <field name="VAR" id="pause_ticks">Pause Ticks Remaining</field>
+                                                <value name="VALUE">
+                                                  <block type="math_number" id="initial_pause">
+                                                    <field name="NUM">0</field>
+                                                  </block>
+                                                </value>
+                                              </block>
+                                            </next>
+                                          </block>
+                                        </next>
+                                      </block>
+                                    </next>
+                                  </block>
+                                </next>
                               </block>
                             </next>
                           </block>
@@ -139,37 +183,56 @@
   <!-- BLOCK 2: BEFORE PURCHASE -->
   <block type="before_purchase" id="before_purchase_root" deletable="false" x="0" y="700">
     <statement name="BEFOREPURCHASE_STACK">
-      <block type="controls_if" id="check_trade_type">
-        <mutation else="1"></mutation>
+      <block type="controls_if" id="check_entry_pattern">
         <value name="IF0">
-          <block type="logic_compare" id="compare_under">
-            <field name="OP">EQ</field>
+          <block type="logic_compare" id="compare_streak">
+            <field name="OP">GTE</field>
             <value name="A">
-              <block type="variables_get" id="get_tt_1">
-                <field name="VAR" id="trade_type">Contract Type</field>
+              <block type="variables_get" id="get_entry_streak">
+                <field name="VAR" id="low_digit_streak">Consecutive Low Digits</field>
               </block>
             </value>
             <value name="B">
-              <block type="text" id="text_cmp_under">
-                <field name="TEXT">DIGITUNDER</field>
+              <block type="math_number" id="required_streak">
+                <field name="NUM">2</field>
               </block>
             </value>
           </block>
         </value>
         <statement name="DO0">
-          <block type="purchase" id="buy_under">
-            <field name="PURCHASE_LIST">DIGITUNDER</field>
-          </block>
-        </statement>
-        <statement name="ELSE">
-          <block type="purchase" id="buy_over">
-            <field name="PURCHASE_LIST">DIGITOVER</field>
+          <block type="controls_if" id="check_trade_type">
+            <mutation else="1"></mutation>
+            <value name="IF0">
+              <block type="logic_compare" id="compare_under">
+                <field name="OP">EQ</field>
+                <value name="A">
+                  <block type="variables_get" id="get_tt_1">
+                    <field name="VAR" id="trade_type">Contract Type</field>
+                  </block>
+                </value>
+                <value name="B">
+                  <block type="text" id="text_cmp_under">
+                    <field name="TEXT">DIGITUNDER</field>
+                  </block>
+                </value>
+              </block>
+            </value>
+            <statement name="DO0">
+              <block type="purchase" id="buy_under">
+                <field name="PURCHASE_LIST">DIGITUNDER</field>
+              </block>
+            </statement>
+            <statement name="ELSE">
+              <block type="purchase" id="buy_over">
+                <field name="PURCHASE_LIST">DIGITOVER</field>
+              </block>
+            </statement>
           </block>
         </statement>
       </block>
     </statement>
   </block>
-  <!-- BLOCK 3: AFTER PURCHASE (MAGIC RECOVERY & RISK MANAGEMENT) -->
+  <!-- BLOCK 3: AFTER PURCHASE -->
   <block type="after_purchase" id="after_purchase_root" deletable="false" x="0" y="980">
     <statement name="AFTERPURCHASE_STACK">
       <block type="controls_if" id="check_win_loss">
@@ -180,7 +243,7 @@
           </block>
         </value>
         <statement name="DO0">
-          <!-- Reset to Base Under 7 on Win -->
+          <!-- Reset to the configured Under prediction on a win -->
           <block type="variables_set" id="reset_stake">
             <field name="VAR" id="current_stake">Stake</field>
             <value name="VALUE">
@@ -192,8 +255,8 @@
               <block type="variables_set" id="reset_pred">
                 <field name="VAR" id="pred">Prediction</field>
                 <value name="VALUE">
-                  <block type="math_number" id="num_pred_reset">
-                    <field name="NUM">7</field>
+                  <block type="variables_get" id="get_reset_under_prediction">
+                    <field name="VAR" id="under_prediction">Under Prediction</field>
                   </block>
                 </value>
                 <next>
@@ -249,7 +312,7 @@
                   </block>
                 </value>
                 <statement name="DO0">
-                  <!-- Under failed -> Switch to Over 2 -->
+                  <!-- Under failed -> switch to the configured Over prediction -->
                   <block type="variables_set" id="switch_to_over">
                     <field name="VAR" id="trade_type">Contract Type</field>
                     <value name="VALUE">
@@ -261,8 +324,8 @@
                       <block type="variables_set" id="switch_pred_2">
                         <field name="VAR" id="pred">Prediction</field>
                         <value name="VALUE">
-                          <block type="math_number" id="num_pred_2">
-                            <field name="NUM">2</field>
+                          <block type="variables_get" id="get_over_prediction">
+                            <field name="VAR" id="over_prediction">Over Prediction</field>
                           </block>
                         </value>
                       </block>
@@ -270,7 +333,7 @@
                   </block>
                 </statement>
                 <statement name="ELSE">
-                  <!-- Over failed -> Switch back to Under 7 -->
+                  <!-- Over failed -> switch to the configured Under prediction -->
                   <block type="variables_set" id="switch_to_under">
                     <field name="VAR" id="trade_type">Contract Type</field>
                     <value name="VALUE">
@@ -282,8 +345,8 @@
                       <block type="variables_set" id="switch_pred_7">
                         <field name="VAR" id="pred">Prediction</field>
                         <value name="VALUE">
-                          <block type="math_number" id="num_pred_7">
-                            <field name="NUM">7</field>
+                          <block type="variables_get" id="get_recovery_under_prediction">
+                            <field name="VAR" id="under_prediction">Under Prediction</field>
                           </block>
                         </value>
                       </block>
@@ -344,10 +407,120 @@
               </block>
             </statement>
             <statement name="ELSE">
-              <block type="trade_again" id="do_trade_again"></block>
+              <block type="variables_set" id="set_pause_after_trade">
+                <field name="VAR" id="pause_ticks">Pause Ticks Remaining</field>
+                <value name="VALUE">
+                  <block type="math_number" id="one_pause_tick">
+                    <field name="NUM">1</field>
+                  </block>
+                </value>
+                <next>
+                  <block type="variables_set" id="clear_streak_after_trade">
+                    <field name="VAR" id="low_digit_streak">Consecutive Low Digits</field>
+                    <value name="VALUE">
+                      <block type="math_number" id="zero_streak_after_trade">
+                        <field name="NUM">0</field>
+                      </block>
+                    </value>
+                    <next>
+                      <block type="trade_again" id="do_trade_again"></block>
+                    </next>
+                  </block>
+                </next>
+              </block>
             </statement>
           </block>
         </next>
+      </block>
+    </statement>
+  </block>
+  <block type="tick_analysis" id="entry_tick_analysis" x="750" y="0">
+    <statement name="TICKANALYSIS_STACK">
+      <block type="controls_if" id="check_pause">
+        <mutation else="1"></mutation>
+        <value name="IF0">
+          <block type="logic_compare" id="pause_is_active">
+            <field name="OP">GT</field>
+            <value name="A">
+              <block type="variables_get" id="get_pause">
+                <field name="VAR" id="pause_ticks">Pause Ticks Remaining</field>
+              </block>
+            </value>
+            <value name="B">
+              <block type="math_number" id="zero_pause">
+                <field name="NUM">0</field>
+              </block>
+            </value>
+          </block>
+        </value>
+        <statement name="DO0">
+          <block type="variables_set" id="decrement_pause">
+            <field name="VAR" id="pause_ticks">Pause Ticks Remaining</field>
+            <value name="VALUE">
+              <block type="math_arithmetic" id="pause_minus_one">
+                <field name="OP">MINUS</field>
+                <value name="A">
+                  <block type="variables_get" id="get_pause_to_decrement">
+                    <field name="VAR" id="pause_ticks">Pause Ticks Remaining</field>
+                  </block>
+                </value>
+                <value name="B">
+                  <block type="math_number" id="pause_decrement">
+                    <field name="NUM">1</field>
+                  </block>
+                </value>
+              </block>
+            </value>
+          </block>
+        </statement>
+        <statement name="ELSE">
+          <block type="controls_if" id="check_low_digit">
+            <mutation else="1"></mutation>
+            <value name="IF0">
+              <block type="logic_compare" id="digit_below_five">
+                <field name="OP">LT</field>
+                <value name="A">
+                  <block type="last_digit" id="current_last_digit"></block>
+                </value>
+                <value name="B">
+                  <block type="math_number" id="digit_limit">
+                    <field name="NUM">5</field>
+                  </block>
+                </value>
+              </block>
+            </value>
+            <statement name="DO0">
+              <block type="variables_set" id="increment_streak">
+                <field name="VAR" id="low_digit_streak">Consecutive Low Digits</field>
+                <value name="VALUE">
+                  <block type="math_arithmetic" id="streak_plus_one">
+                    <field name="OP">ADD</field>
+                    <value name="A">
+                      <block type="variables_get" id="get_streak_to_increment">
+                        <field name="VAR" id="low_digit_streak">Consecutive Low Digits</field>
+                      </block>
+                    </value>
+                    <value name="B">
+                      <block type="math_number" id="streak_increment">
+                        <field name="NUM">1</field>
+                      </block>
+                    </value>
+                  </block>
+                </value>
+              </block>
+            </statement>
+            <statement name="ELSE">
+              <block type="variables_set" id="clear_streak_on_high_digit">
+                <field name="VAR" id="low_digit_streak">Consecutive Low Digits</field>
+                <value name="VALUE">
+                  <block type="math_number" id="zero_streak_on_high_digit">
+                    <field name="NUM">0</field>
+                  </block>
+                </value>
+              </block>
+            </statement>
+          </block>
+        </statement>
       </block>
     </statement>
   </block>
