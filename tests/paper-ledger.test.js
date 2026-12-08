@@ -25,17 +25,19 @@ function loadDashboard() {
     return window.NaoPaperTrading;
 }
 
-test('ROT91181979 has its own $500 ledger separate from the DOT demo account', () => {
+test('real paper accounts start at $30 and demo accounts start at $10,000', () => {
     const paper = loadDashboard();
-    assert.equal(paper.getBalance('ROT91181979').balance, 500);
+    assert.equal(paper.getBalance('ROT91181979').balance, 30);
     assert.equal(paper.getBalance('DOT92295116').balance, 10000);
 
     paper.simulateTrade({ loginid: 'ROT91181979', stake: 10, payout: 20 });
-    assert.notEqual(paper.getBalance('ROT91181979').balance, 500);
+    assert.notEqual(paper.getBalance('ROT91181979').balance, 30);
     assert.equal(paper.getBalance('DOT92295116').balance, 10000);
 });
 
-test('other demo accounts keep their own $10,000 ledger', () => {
+test('demo accounts start with $10,000 and reset to $10,000', () => {
     const paper = loadDashboard();
     assert.equal(paper.getBalance('DOT11111111').balance, 10000);
+    paper.simulateTrade({ loginid: 'DOT11111111', stake: 10, payout: 20 });
+    assert.equal(paper.resetAccount('DOT11111111').balance, 10000);
 });

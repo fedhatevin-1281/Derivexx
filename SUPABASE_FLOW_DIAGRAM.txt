@@ -60,7 +60,7 @@
    │       └─ DOT* ✓                                                     │
    │                                                                      │
    │    Result: type = 'real' or 'demo'                                 │
-   │    Starting balance = $500 (real) or $10,000 (demo)                │
+   │    Starting balance = $30 (real) or $10,000 (demo)                 │
    └────────┬─────────────────────────────────────────────────────────────┘
             │
             ▼
@@ -103,7 +103,7 @@
    │       ├─ INSERT into accounts table:                                │
    │       │  ├─ loginid: 'ROT91181979' (PRIMARY KEY)                   │
    │       │  ├─ type: 'real'                                            │
-   │       │  ├─ balance_cents: 50000 ($500 starting)                   │
+   │       │  ├─ balance_cents: 3000 (real) / 1000000 (demo)            │
    │       │  ├─ currency: 'USD'                                         │
    │       │  ├─ created_at: NOW()                                       │
    │       │  └─ id: UUID (auto-generated)                               │

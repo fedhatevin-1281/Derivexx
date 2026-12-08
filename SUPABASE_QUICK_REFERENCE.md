@@ -66,7 +66,7 @@ settledAt: null             →    settled_at: null
 PAPER ACCOUNTS CONFIGURATION
 ════════════════════════════════════════════════════════════════════════════════
 
-Real Paper Accounts (Starting balance: $500 = 50000 cents):
+Real Paper Accounts (Starting balance: $30 = 3000 cents):
   ├─ ROT91160344
   ├─ ROT91181979  ← Used for testing
   ├─ ROT90099577
@@ -89,7 +89,7 @@ accounts TABLE:
   id              UUID PRIMARY KEY
   loginid         TEXT UNIQUE NOT NULL        (e.g., 'ROT91181979')
   type            TEXT NOT NULL               ('real' or 'demo')
-  balance_cents   INTEGER DEFAULT 0           (in cents: 50000 = $500)
+  balance_cents   INTEGER DEFAULT 0           (real start at 3000 = $30; demo at 1000000 = $10,000)
   currency        TEXT DEFAULT 'USD'
   created_at      TIMESTAMP WITH TIME ZONE
   updated_at      TIMESTAMP WITH TIME ZONE    (auto-updated on changes)

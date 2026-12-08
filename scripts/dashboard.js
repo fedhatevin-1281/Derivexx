@@ -17,7 +17,7 @@
         'CR7865817'
     ]);
     const DEMO_PREFIXES = ['VR', 'DEM', 'DOT'];
-    const STARTING_BALANCE_CENTS = { real: 50000, demo: 1000000 };
+    const STARTING_BALANCE_CENTS = { real: 3000, demo: 1000000 };
     const WIN_PROBABILITY = 0.8;
     const PAYOUT_MULTIPLIER = 2;
     const HISTORY_LIMIT = 100;

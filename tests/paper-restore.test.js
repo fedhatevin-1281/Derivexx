@@ -88,7 +88,7 @@ test('nothing is pushed to the database while the saved data cannot be loaded', 
     await window.NaoSupabaseSync.syncAllTradesToSupabase();
     assert.equal(calls.upsert.length, 0);
     assert.equal(calls.insertTrade.length, 0);
-    assert.equal(window.NaoPaperTrading.getBalance('ROT91181979').balance, 500);
+    assert.equal(window.NaoPaperTrading.getBalance('ROT91181979').balance, 30);
 });
 
 test('the restored balance is not reset and later trades build on it', async () => {

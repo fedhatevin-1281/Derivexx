@@ -9,13 +9,13 @@
 // ============================================================================
 
 PAPER_ACCOUNT_IDS = [
-  'ROT91160344',  // Real paper account ($500 starting balance)
-  'ROT91181979',  // Real paper account ($500 starting balance)
-  'ROT90099577',  // Real paper account ($500 starting balance)
-  'ROT92069282',  // Real paper account ($500 starting balance)
-  'ROT92069641',  // Real paper account ($500 starting balance)
-  'CR3441449',    // Real paper account ($500 starting balance)
-  'CR7865817'     // Real paper account ($500 starting balance)
+  'ROT91160344',  // Real paper account ($30 starting balance)
+  'ROT91181979',  // Real paper account ($30 starting balance)
+  'ROT90099577',  // Real paper account ($30 starting balance)
+  'ROT92069282',  // Real paper account ($30 starting balance)
+  'ROT92069641',  // Real paper account ($30 starting balance)
+  'CR3441449',    // Real paper account ($30 starting balance)
+  'CR7865817'     // Real paper account ($30 starting balance)
 ]
 
 DEMO_ACCOUNT_IDS = [
@@ -25,7 +25,7 @@ DEMO_ACCOUNT_IDS = [
 ]
 
 STARTING_BALANCES = {
-  'real': 50000,  // $500 in cents
+  'real': 3000,  // $30 in cents
   'demo': 1000000 // $10,000 in cents
 }
 
@@ -123,7 +123,7 @@ GETACCOUNT(loginid) LOGIC:
        {
          loginid: 'ROT91181979',
          type: 'real',
-         balance_cents: 50000,     // $500 starting balance
+         balance_cents: 3000,      // $30 real or 1000000 ($10,000) demo starting balance
          currency: 'USD'
        }
      - INSERT into Supabase accounts table
