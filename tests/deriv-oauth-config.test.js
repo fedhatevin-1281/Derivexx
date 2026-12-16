@@ -33,6 +33,38 @@ test('configured client is returned and stored by the shipped OAuth module', () 
     assert.deepEqual(saved, [['oauth_client_id', clientId], ['oauth_client_id', clientId]]);
 });
 
+test('OAuth callback uses the canonical Derivexx URL for apex and www domains', () => {
+    const configured = configureBundle(bundle, 'test_client_123');
+    const moduleCode = configured.match(/62035\(e,t,i\)\{(.*?)\},\d+\(e,t,i\)/s);
+    assert.ok(moduleCode);
+
+    function getRedirectUri(hostname, origin) {
+        const exports = {};
+        const requireModule = () => ({});
+        requireModule.d = (target, definitions) => {
+            for (const [key, getter] of Object.entries(definitions)) {
+                Object.defineProperty(target, key, { get: getter });
+            }
+        };
+        vm.runInNewContext(`(function(e,t,i){${moduleCode[1]}})`, {
+            window: { location: { hostname, origin } }
+        })({}, exports, requireModule);
+        return exports.xW();
+    }
+
+    assert.equal(getRedirectUri('derivexx.com', 'https://derivexx.com'), 'https://derivexx.com/callback');
+    assert.equal(getRedirectUri('www.derivexx.com', 'https://www.derivexx.com'), 'https://derivexx.com/callback');
+    assert.equal(getRedirectUri('localhost', 'http://localhost:3000'), 'http://localhost:3000/callback');
+});
+
+test('OAuth callback is canonicalized without an App ID build override and is idempotent', () => {
+    const firstBuild = configureBundle(bundle);
+    const secondBuild = configureBundle(firstBuild);
+    assert.equal(secondBuild, firstBuild);
+    assert.match(firstBuild, /https:\/\/derivexx\.com\/callback/);
+    assert.doesNotMatch(firstBuild, /georgetowndigitsflow\.pro/);
+});
+
 test('bundle configuration rejects missing or ambiguous injection points', () => {
     assert.throws(() => configureBundle('missing', 'test_client'), /found 0/);
     assert.throws(() => configureBundle(bundle + bundle, 'test_client'), /found 2/);

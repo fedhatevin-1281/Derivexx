@@ -2,6 +2,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const clientModule = /(17126\(e,t,i\)\{"use strict";i\.d\(t,\{b:\(\)=>o\}\);var r=i\(62035\);let s=)"[^"\r\n]*"(,o=\(\)=>)/g;
+const oldRedirectFallback = 'o="https://www.georgetowndigitsflow.pro/callback",a=()=>';
+const oldRedirectHostCheck = '("www.georgetowndigitsflow.pro"===e||"georgetowndigitsflow.pro"===e)&&e.startsWith("www.")?o:';
+const redirectFallback = 'o="https://derivexx.com/callback",a=()=>';
+const redirectHostCheck = '("www.derivexx.com"===e||"derivexx.com"===e)?o:';
 
 function getClientId(env) {
     const names = ['VITE_DERIV_APP_ID', 'NEXT_PUBLIC_DERIV_APP_ID'];
@@ -23,7 +27,25 @@ function configureBundle(bundle, clientId) {
     if (matches.length !== 1) {
         throw new Error(`Expected one Deriv OAuth client in the bundle; found ${matches.length}.`);
     }
-    return bundle.replace(clientModule, (_, before, after) => before + JSON.stringify(clientId) + after);
+    let configuredClient = bundle;
+    if (clientId) {
+        configuredClient = configuredClient.replace(
+            clientModule,
+            (_, before, after) => before + JSON.stringify(clientId) + after
+        );
+    }
+
+    const hasOldRedirect = configuredClient.includes(oldRedirectFallback) &&
+        configuredClient.includes(oldRedirectHostCheck);
+    const hasDerivexxRedirect = configuredClient.includes(redirectFallback) &&
+        configuredClient.includes(redirectHostCheck);
+    if (!hasOldRedirect && !hasDerivexxRedirect) {
+        throw new Error('Expected the existing Deriv OAuth redirect URI configuration in the bundle.');
+    }
+    if (hasDerivexxRedirect) return configuredClient;
+    return configuredClient
+        .replace(oldRedirectFallback, redirectFallback)
+        .replace(oldRedirectHostCheck, redirectHostCheck);
 }
 
 function build() {
@@ -32,7 +54,6 @@ function build() {
     const clientId = getClientId(process.env);
     if (!clientId) {
         console.warn('Deriv App ID environment variable not set; using the client ID already in the bundle.');
-        return;
     }
     const configuredBundle = configureBundle(bundle, clientId);
     if (configuredBundle !== bundle) fs.writeFileSync(bundlePath, configuredBundle);
