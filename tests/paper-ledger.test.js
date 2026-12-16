@@ -47,23 +47,25 @@ test('demo accounts start with $10,000 and reset to $10,000', () => {
     assert.equal(paper.resetAccount('DOT11111111').balance, 10000);
 });
 
-test('paper win rate reflects settled outcomes and stays account-specific', () => {
+test('paper sessions aggregate settled outcomes and profit per account', () => {
     const paper = loadDashboard({ randomValues: [0.2, 0.1, 0.9, 0.1, 0.3, 0.1] });
+    const realToken = paper.beginPaperSession('ROT91181979');
+    const demoToken = paper.beginPaperSession('DOT92295116');
     paper.simulateTrade({ loginid: 'ROT91181979', stake: 1, payout: 2 });
     paper.simulateTrade({ loginid: 'ROT91181979', stake: 1, payout: 2 });
     paper.simulateTrade({ loginid: 'DOT92295116', stake: 1, payout: 2 });
 
     assert.deepEqual(
-        JSON.parse(JSON.stringify(paper.getStats('ROT91181979'))),
-        { trades: 2, won: 1, lost: 1, winRate: 50 }
+        JSON.parse(JSON.stringify(paper.endPaperSession(realToken))),
+        { trades: 2, won: 1, lost: 1, profit: 0, currency: 'USD' }
     );
     assert.deepEqual(
-        JSON.parse(JSON.stringify(paper.getStats('DOT92295116'))),
-        { trades: 1, won: 1, lost: 0, winRate: 100 }
+        JSON.parse(JSON.stringify(paper.endPaperSession(demoToken))),
+        { trades: 1, won: 1, lost: 0, profit: 1, currency: 'USD' }
     );
 });
 
-test('paper win rate ignores unsettled trades and is unavailable before the first result', () => {
+test('paper session excludes trades that were still open before the session began', () => {
     const storage = {
         nao_paper_trading_v1: JSON.stringify({
             accounts: {
@@ -71,29 +73,24 @@ test('paper win rate ignores unsettled trades and is unavailable before the firs
                     type: 'real',
                     currency: 'USD',
                     balanceCents: 3000,
-                    trades: [
-                        { id: 'win', status: 'closed', result: 'win' },
-                        { id: 'loss', status: 'closed', result: 'loss' },
-                        { id: 'open', status: 'open', modelResult: 'win' }
-                    ]
-                },
-                DOT92295116: {
-                    type: 'demo',
-                    currency: 'USD',
-                    balanceCents: 1000000,
-                    trades: [{ id: 'open-only', status: 'open', modelResult: 'loss' }]
+                    trades: [{
+                        id: 'open-before-session',
+                        status: 'open',
+                        modelResult: 'win',
+                        settlementAt: Date.now() - 1,
+                        potentialPayoutCents: 200,
+                        balanceBeforeCents: 3000
+                    }]
                 }
             }
         })
     };
     const paper = loadDashboard({ storage });
+    const token = paper.beginPaperSession('ROT91181979');
+    paper.getHistory('ROT91181979');
 
     assert.deepEqual(
-        JSON.parse(JSON.stringify(paper.getStats('ROT91181979'))),
-        { trades: 2, won: 1, lost: 1, winRate: 50 }
-    );
-    assert.deepEqual(
-        JSON.parse(JSON.stringify(paper.getStats('DOT92295116'))),
-        { trades: 0, won: 0, lost: 0, winRate: null }
+        JSON.parse(JSON.stringify(paper.endPaperSession(token))),
+        { trades: 0, won: 0, lost: 0, profit: 0, currency: 'USD' }
     );
 });

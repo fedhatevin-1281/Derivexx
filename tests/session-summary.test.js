@@ -98,6 +98,7 @@ function loadSummary(options = {}) {
         location: { search: '' },
         addEventListener() {}
     };
+    if (options.paperTrading) window.NaoPaperTrading = options.paperTrading;
     vm.runInNewContext(script, {
         document,
         window,
@@ -200,6 +201,36 @@ test('shipped bot lifecycle captures hidden statistics and waits for engine stop
     assert.equal(overlay.querySelector('.session-summary-profit').textContent, '+33.32 USD');
     assert.deepEqual(overlay.querySelectorAll('.session-summary-stat-value').map((item) => item.textContent),
         ['6', '4', '2', '67%']);
+});
+
+test('paper bot sessions use the same session summary UI', () => {
+    let endedToken = null;
+    const paperTrading = {
+        activePaperAccountId: () => 'ROT91181979',
+        beginPaperSession: loginid => {
+            assert.equal(loginid, 'ROT91181979');
+            return 'paper-session-1';
+        },
+        endPaperSession: token => {
+            endedToken = token;
+            return { trades: 3, won: 2, lost: 1, profit: 4.25, currency: 'USD' };
+        }
+    };
+    const { api, document, runTimers } = loadSummary({ paperTrading });
+    api.start(() => {
+        throw new Error('Paper sessions should use paper trade results.');
+    });
+    api.finish();
+    assert.equal(document.body.children.length, 0);
+    runTimers();
+
+    const overlay = document.body.children[0];
+    assert.equal(endedToken, 'paper-session-1');
+    assert.equal(overlay.querySelector('.session-summary-profit').textContent, '+4.25 USD');
+    assert.deepEqual(
+        overlay.querySelectorAll('.session-summary-stat-value').map((item) => item.textContent),
+        ['3', '2', '1', '67%']
+    );
 });
 
 test('a later session is not overwritten by an earlier scheduled summary', () => {

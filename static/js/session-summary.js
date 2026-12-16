@@ -161,6 +161,18 @@
 
     function startSession(readState) {
         try {
+            const paper = window.NaoPaperTrading;
+            const paperLoginId = paper && typeof paper.activePaperAccountId === 'function'
+                ? paper.activePaperAccountId()
+                : null;
+            if (paperLoginId) {
+                activeSession = {
+                    paper: paper,
+                    paperToken: paper.beginPaperSession(paperLoginId),
+                    finishing: false
+                };
+                return;
+            }
             activeSession = { readState: readState, baseline: readSessionStats(readState), finishing: false };
         } catch (error) {
             activeSession = null;
@@ -172,6 +184,20 @@
         const session = activeSession;
         if (!session || session.finishing) return;
         session.finishing = true;
+
+        if (session.paperToken) {
+            setTimeout(function () {
+                if (activeSession !== session) return;
+                try {
+                    const summary = session.paper.endPaperSession(session.paperToken);
+                    if (showSummary(summary) && activeSession === session) activeSession = null;
+                } catch (error) {
+                    activeSession = null;
+                    console.error('Unable to calculate the completed paper trading session summary.', error);
+                }
+            }, 200);
+            return;
+        }
 
         function display(attempt) {
             if (activeSession !== session) return;
