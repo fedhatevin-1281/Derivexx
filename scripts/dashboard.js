@@ -252,6 +252,20 @@
         return account.trades.map(trade => ({ ...trade }));
     }
 
+    function getStats(loginid) {
+        const trades = getHistory(loginid).filter(trade =>
+            trade.result === 'win' || trade.result === 'loss'
+        );
+        const won = trades.filter(trade => trade.result === 'win').length;
+        const lost = trades.length - won;
+        return {
+            trades: trades.length,
+            won,
+            lost,
+            winRate: trades.length ? Math.round(won / trades.length * 100) : null
+        };
+    }
+
     function resetAccount(loginid) {
         const id = normalizedId(loginid);
         const type = accountTypeFor(id);
@@ -334,6 +348,7 @@
         refreshPaperBalances,
         simulateTrade,
         getHistory,
+        getStats,
         resetAccount
     });
 
@@ -353,6 +368,7 @@
         }
 
         const balance = getBalance(id).balance;
+        const stats = getStats(id);
         if (!notice) {
             notice = root.document.createElement('section');
             notice.id = 'nao-paper-account-notice';
@@ -362,18 +378,26 @@
         if (!notice.dataset.naoPaperInitialized) {
             const heading = root.document.createElement('strong');
             const details = root.document.createElement('span');
+            const winRate = root.document.createElement('span');
+            winRate.className = 'nao-paper-win-rate';
             const result = root.document.createElement('span');
             result.className = 'nao-paper-last-result';
-            notice.replaceChildren(heading, details, result);
+            notice.replaceChildren(heading, details, winRate, result);
             notice.dataset.naoPaperInitialized = 'true';
         }
-        const [heading, details, result] = notice.children;
+        const [heading, details, winRate, result] = notice.children;
         if (heading.textContent !== 'PAPER ACCOUNT · SIMULATED ONLY') {
             heading.textContent = 'PAPER ACCOUNT · SIMULATED ONLY';
         }
-        const detailText = formatUSD(balance) + ' paper balance · 80% simulated win probability. ' +
+        const detailText = formatUSD(balance) + ' paper balance · 80% simulation chance. ' +
             'Live buys are blocked. Paper quotes and buys stay local; wins return 2× stake gross. Not money held with Deriv.';
         if (details.textContent !== detailText) details.textContent = detailText;
+        const winRateText = stats.winRate === null
+            ? 'Observed win rate: — (no settled trades)'
+            : 'Observed win rate: ' + stats.winRate + '% (' + stats.won +
+                (stats.won === 1 ? ' win / ' : ' wins / ') + stats.lost +
+                (stats.lost === 1 ? ' loss; ' : ' losses; ') + stats.trades + ' settled)';
+        if (winRate.textContent !== winRateText) winRate.textContent = winRateText;
         const resultText = lastPaperMessages.get(id) || '';
         if (result.textContent !== resultText) result.textContent = resultText;
 
@@ -400,7 +424,34 @@
         style.id = 'nao-paper-account-styles';
         style.textContent = `
             #nao-paper-account-notice {
-                display: none;
+                display: flex;
+                align-items: center;
+                flex-wrap: wrap;
+                gap: 8px 14px;
+                margin: 12px 16px;
+                padding: 12px 16px;
+                border: 1px solid rgba(25, 212, 245, 0.35);
+                border-radius: 12px;
+                background: linear-gradient(110deg, #07142c, #10274a);
+                color: #f8fbff;
+                box-shadow: 0 8px 24px rgba(7, 15, 38, 0.18);
+                font: 13px/1.45 Inter, "Segoe UI", Arial, sans-serif;
+            }
+            #nao-paper-account-notice > strong {
+                color: #19d4f5;
+                letter-spacing: 0.04em;
+            }
+            #nao-paper-account-notice .nao-paper-win-rate {
+                padding: 5px 9px;
+                border: 1px solid rgba(25, 212, 245, 0.35);
+                border-radius: 999px;
+                background: rgba(25, 212, 245, 0.1);
+                color: #a9f3ff;
+                font-weight: 700;
+            }
+            #nao-paper-account-notice .nao-paper-last-result {
+                flex-basis: 100%;
+                color: #d6e5fa;
             }
         `;
         root.document.head.appendChild(style);
