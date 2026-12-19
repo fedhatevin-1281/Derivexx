@@ -38,8 +38,9 @@ test('reading an account never resets a non-default balance', async () => {
 test('new real paper accounts start at $30 and demo accounts start at $10,000', async () => {
     const { api, calls } = loadDataAccess({ accounts: [], trades: [] });
     await api.getAccount('ROT91181979');
+    await api.getAccount('ROT93055254');
     await api.getAccount('DOT92295116');
-    assert.deepEqual(calls.upsert.map(account => account.balance_cents), [3000, 1000000]);
+    assert.deepEqual(calls.upsert.map(account => account.balance_cents), [3000, 3000, 1000000]);
 });
 
 test('the DOT demo account keeps its own row instead of resolving to ROT', async () => {

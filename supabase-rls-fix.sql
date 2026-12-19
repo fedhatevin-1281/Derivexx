@@ -20,7 +20,7 @@ CREATE POLICY "allow_paper_accounts_read_accounts" ON public.accounts
   USING (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -32,7 +32,7 @@ CREATE POLICY "allow_paper_accounts_write_accounts" ON public.accounts
   WITH CHECK (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -44,7 +44,7 @@ CREATE POLICY "allow_paper_accounts_update_accounts" ON public.accounts
   USING (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -53,7 +53,7 @@ CREATE POLICY "allow_paper_accounts_update_accounts" ON public.accounts
   WITH CHECK (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -66,7 +66,7 @@ CREATE POLICY "allow_paper_accounts_read_trades" ON public.trades
   USING (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -78,7 +78,7 @@ CREATE POLICY "allow_paper_accounts_write_trades" ON public.trades
   WITH CHECK (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -90,7 +90,7 @@ CREATE POLICY "allow_paper_accounts_update_trades" ON public.trades
   USING (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -99,7 +99,7 @@ CREATE POLICY "allow_paper_accounts_update_trades" ON public.trades
   WITH CHECK (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -112,7 +112,7 @@ CREATE POLICY "allow_paper_accounts_read_balance_history" ON public.balance_hist
   USING (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'
@@ -124,7 +124,7 @@ CREATE POLICY "allow_paper_accounts_write_balance_history" ON public.balance_his
   WITH CHECK (
     loginid IN (
       'ROT91160344', 'ROT91181979', 'ROT90099577', 'ROT92069282', 
-      'ROT92069641', 'CR3441449', 'CR7865817'
+      'ROT92069641', 'ROT93055254', 'CR3441449', 'CR7865817'
     )
     OR loginid LIKE 'VR%'
     OR loginid LIKE 'DEM%'

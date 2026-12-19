@@ -33,6 +33,7 @@ function loadDashboard(options = {}) {
 test('real paper accounts start at $30 and demo accounts start at $10,000', () => {
     const paper = loadDashboard();
     assert.equal(paper.getBalance('ROT91181979').balance, 30);
+    assert.equal(paper.getBalance('ROT93055254').balance, 30);
     assert.equal(paper.getBalance('DOT92295116').balance, 10000);
 
     paper.simulateTrade({ loginid: 'ROT91181979', stake: 10, payout: 20 });
